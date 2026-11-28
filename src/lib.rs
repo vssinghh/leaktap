@@ -170,23 +170,6 @@ pub fn execute(cli: Cli) -> i32 {
             tap_args.update_mcp_pins = global_update_mcp_pins;
             execute_tap(&tap_args)
         }
-        Commands::Gemini(args) => {
-            let mut tap_args = TapArgs::for_direct_cli(
-                "gemini",
-                args.args,
-                global_block_secrets,
-                global_scrub_ssh_agent,
-                global_allow_env,
-                global_config,
-                global_policy_git_ref,
-                global_trust_project_config,
-                global_no_config,
-            );
-            tap_args.redact_secrets = global_redact_secrets;
-            tap_args.mcp_pins_file = global_mcp_pins_file;
-            tap_args.update_mcp_pins = global_update_mcp_pins;
-            execute_tap(&tap_args)
-        }
         Commands::Tap(mut args) => {
             args.block_secrets |= global_block_secrets;
             args.redact_secrets |= global_redact_secrets;

@@ -178,12 +178,12 @@ def ensure_clone(repo: str, clones_dir: Path, commit: str | None = None) -> tupl
         )
     if commit:
         head = subprocess.run(
-            ["git", "-C", str(dest), "rev-parse", "--short=12", "HEAD"],
+            ["git", "-C", str(dest), "rev-parse", "HEAD"],
             capture_output=True,
             text=True,
             check=True,
         ).stdout.strip()
-        if not head.startswith(commit[:8]):
+        if not head.startswith(commit):
             subprocess.run(
                 ["git", "-C", str(dest), "fetch", "--depth", "1", "origin", commit],
                 check=False,
@@ -197,7 +197,7 @@ def ensure_clone(repo: str, clones_dir: Path, commit: str | None = None) -> tupl
                 stderr=subprocess.DEVNULL,
             )
     sha = subprocess.run(
-        ["git", "-C", str(dest), "rev-parse", "--short=12", "HEAD"],
+        ["git", "-C", str(dest), "rev-parse", "HEAD"],
         capture_output=True,
         text=True,
         check=True,
@@ -331,7 +331,7 @@ def run_layer2_stdio_tap(
                 "params": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {},
-                    "clientInfo": {"name": "leaktap-audit", "version": "0.4.2"},
+                    "clientInfo": {"name": "leaktap-audit", "version": "0.4.3"},
                 },
             }
             assert proc.stdin is not None
@@ -586,7 +586,7 @@ def main() -> int:
     detected_ver = (
         ver_proc.stdout.strip().split()[-1]
         if ver_proc.returncode == 0 and ver_proc.stdout.strip()
-        else "0.4.2"
+        else "0.4.3"
     )
 
     existing_live: dict[str, dict] = {}
