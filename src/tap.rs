@@ -957,14 +957,7 @@ fn program_stem(program: &str) -> String {
 fn is_known_coding_cli(program: &str) -> bool {
     matches!(
         program_stem(program).as_str(),
-        "claude"
-            | "claude-code"
-            | "codex"
-            | "agy"
-            | "antigravity"
-            | "antigravity-cli"
-            | "gemini"
-            | "gemini-cli"
+        "claude" | "claude-code" | "codex" | "agy" | "antigravity" | "antigravity-cli"
     )
 }
 
@@ -993,9 +986,7 @@ fn default_provider_env_keys(program: &str) -> &'static [&'static str] {
             "CLAUDE_CODE_OAUTH_TOKEN",
         ],
         "codex" => &["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"],
-        "agy" | "antigravity" | "antigravity-cli" | "gemini" | "gemini-cli" => {
-            &["GEMINI_API_KEY", "GOOGLE_API_KEY"]
-        }
+        "agy" | "antigravity" | "antigravity-cli" => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
         _ => &[],
     }
 }

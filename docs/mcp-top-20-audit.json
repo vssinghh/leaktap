@@ -1,6 +1,6 @@
 {
   "snapshot_date": "2026-11-17",
-  "leaktap_version": "0.4.2",
+  "leaktap_version": "0.4.3",
   "summary": {
     "audited_count": 20,
     "combined_stars": 629809,
@@ -23,7 +23,7 @@
       "repo": "modelcontextprotocol/servers",
       "stars": 92074,
       "language": "TypeScript",
-      "commit": "e1dc4b18dbb9",
+      "commit": "e1dc4b18dbb948921da37f3d4224a628730b43b0",
       "static_scan": {
         "scan_elapsed_ms": 429,
         "mcp_configs_scanned": 154,
@@ -99,7 +99,7 @@
       "repo": "upstash/context7",
       "stars": 65031,
       "language": "TypeScript",
-      "commit": "a8de90a340f4",
+      "commit": "a8de90a340f4297515809a7edfd0f03c4710e437",
       "static_scan": {
         "scan_elapsed_ms": 264,
         "mcp_configs_scanned": 169,
@@ -211,7 +211,7 @@
       "repo": "ChromeDevTools/chrome-devtools-mcp",
       "stars": 58057,
       "language": "TypeScript",
-      "commit": "045fb8c37d38",
+      "commit": "045fb8c37d38a3c12d7c11475357f9ee90c60698",
       "static_scan": {
         "scan_elapsed_ms": 241,
         "mcp_configs_scanned": 208,
@@ -263,7 +263,7 @@
       "repo": "DeusData/codebase-memory-mcp",
       "stars": 48791,
       "language": "C",
-      "commit": "cdfdf26483fa",
+      "commit": "cdfdf26483fa56f4f7d9d85e7c4c3924133b458b",
       "static_scan": {
         "scan_elapsed_ms": 4319,
         "mcp_configs_scanned": 494,
@@ -339,7 +339,7 @@
       "repo": "microsoft/playwright-mcp",
       "stars": 39811,
       "language": "TypeScript",
-      "commit": "a62ea28698af",
+      "commit": "a62ea28698af6d9bc89438bcec50c63377cef957",
       "static_scan": {
         "scan_elapsed_ms": 127,
         "mcp_configs_scanned": 12,
@@ -391,7 +391,7 @@
       "repo": "ahujasid/mcp-for-blender",
       "stars": 34829,
       "language": "Python",
-      "commit": "b6a2ce30c146",
+      "commit": "b6a2ce30c14636a562b5549684d9db6fc01f29ab",
       "static_scan": {
         "scan_elapsed_ms": 199,
         "mcp_configs_scanned": 28,
@@ -483,7 +483,7 @@
       "repo": "github/github-mcp-server",
       "stars": 34553,
       "language": "Go",
-      "commit": "67d4dc489700",
+      "commit": "67d4dc489700ec955ad255d098396dd86c729523",
       "static_scan": {
         "scan_elapsed_ms": 433,
         "mcp_configs_scanned": 220,
@@ -553,7 +553,7 @@
       "repo": "mksglu/context-mode",
       "stars": 34240,
       "language": "TypeScript",
-      "commit": "3cbdaeeb2ce6",
+      "commit": "3cbdaeeb2ce6c2e3578c360ced945f72275c7d38",
       "static_scan": {
         "scan_elapsed_ms": 3703,
         "mcp_configs_scanned": 285,
@@ -597,7 +597,7 @@
       "repo": "tirth8205/code-review-graph",
       "stars": 32830,
       "language": "Python",
-      "commit": "bbdda4b9e4b4",
+      "commit": "bbdda4b9e4b4818a9f04d7ef96ac0e50da13f208",
       "static_scan": {
         "scan_elapsed_ms": 498,
         "mcp_configs_scanned": 130,
@@ -665,7 +665,7 @@
       "repo": "oraios/serena",
       "stars": 31487,
       "language": "Python",
-      "commit": "0cef825f802d",
+      "commit": "0cef825f802d5323f8cb4bda3a5af52bf704770f",
       "static_scan": {
         "scan_elapsed_ms": 361,
         "mcp_configs_scanned": 233,
@@ -709,7 +709,7 @@
       "repo": "czlonkowski/n8n-mcp",
       "stars": 23278,
       "language": "TypeScript",
-      "commit": "ccede0be774f",
+      "commit": "ccede0be774fb81ceddb16290f0b88ccad44b1a1",
       "static_scan": {
         "scan_elapsed_ms": 6593,
         "mcp_configs_scanned": 463,
@@ -809,7 +809,7 @@
       "repo": "xpzouying/xiaohongshu-mcp",
       "stars": 17185,
       "language": "Go",
-      "commit": "bb6fa2e20871",
+      "commit": "bb6fa2e208719ee634fec37881be29d3aa4699b3",
       "static_scan": {
         "scan_elapsed_ms": 314,
         "mcp_configs_scanned": 59,
@@ -856,7 +856,7 @@
       "repo": "googleapis/mcp-toolbox",
       "stars": 16897,
       "language": "Go",
-      "commit": "2253fe76f09d",
+      "commit": "2253fe76f09d93a293f6d84539799dd4610c1f54",
       "static_scan": {
         "scan_elapsed_ms": 812,
         "mcp_configs_scanned": 564,
@@ -897,7 +897,7 @@
       "repo": "apify/apify-mcp-server",
       "stars": 16743,
       "language": "TypeScript",
-      "commit": "97365c13fb88",
+      "commit": "97365c13fb88e08b43d75b3a9a2c2221f70f64ce",
       "static_scan": {
         "scan_elapsed_ms": 349,
         "mcp_configs_scanned": 212,
@@ -961,7 +961,7 @@
       "repo": "GLips/Figma-Context-MCP",
       "stars": 16239,
       "language": "TypeScript",
-      "commit": "c083d65c7e00",
+      "commit": "c083d65c7e002923e7cb98f4e3bdafb105e90f6d",
       "static_scan": {
         "scan_elapsed_ms": 165,
         "mcp_configs_scanned": 65,
@@ -1017,7 +1017,7 @@
       "repo": "CoplayDev/unity-mcp",
       "stars": 16042,
       "language": "Python",
-      "commit": "5914ce5bd9d1",
+      "commit": "5914ce5bd9d11d66a7896ce72e395b0a2f049c2a",
       "static_scan": {
         "scan_elapsed_ms": 712,
         "mcp_configs_scanned": 570,
@@ -1096,7 +1096,7 @@
       "repo": "0x4m4/hexstrike-ai",
       "stars": 13704,
       "language": "Python",
-      "commit": "d689933ff579",
+      "commit": "d689933ff579d839c676c82b231f8e98326c5f04",
       "static_scan": {
         "scan_elapsed_ms": 148,
         "mcp_configs_scanned": 2,
@@ -1131,7 +1131,7 @@
       "repo": "mrexodia/ida-pro-mcp",
       "stars": 13506,
       "language": "Python",
-      "commit": "13e480cb1198",
+      "commit": "13e480cb1198f923154b63669e8cb2faee5deaea",
       "static_scan": {
         "scan_elapsed_ms": 222,
         "mcp_configs_scanned": 100,
@@ -1176,7 +1176,7 @@
       "repo": "hangwin/mcp-chrome",
       "stars": 12552,
       "language": "TypeScript",
-      "commit": "f48e71751e00",
+      "commit": "f48e71751e00bc09725c7e173423cff4f2ccd12a",
       "static_scan": {
         "scan_elapsed_ms": 413,
         "mcp_configs_scanned": 445,
@@ -1220,7 +1220,7 @@
       "repo": "LaurieWired/GhidraMCP",
       "stars": 11960,
       "language": "Java",
-      "commit": "1e980252087b",
+      "commit": "1e980252087b2479a21b9ca6d82d5829538651a7",
       "static_scan": {
         "scan_elapsed_ms": 115,
         "mcp_configs_scanned": 9,

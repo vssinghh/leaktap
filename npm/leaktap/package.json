@@ -1,6 +1,6 @@
 {
   "name": "leaktap",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "See what your AI coding CLIs leak. Offline secret, MCP & plugin auditor, interactive terminal UI, and live CLI wiretap.",
   "license": "MIT",
   "repository": {
@@ -14,7 +14,6 @@
     "codex",
     "antigravity",
     "antigravity-cli",
-    "gemini-cli",
     "mcp",
     "plugins",
     "secret-scanner",
@@ -31,10 +30,10 @@
     "node": ">=18.0.0"
   },
   "optionalDependencies": {
-    "@leaktap/darwin-arm64": "0.4.2",
-    "@leaktap/darwin-x64": "0.4.2",
-    "@leaktap/linux-x64": "0.4.2",
-    "@leaktap/linux-arm64": "0.4.2",
-    "@leaktap/win32-x64": "0.4.2"
+    "@leaktap/darwin-arm64": "0.4.3",
+    "@leaktap/darwin-x64": "0.4.3",
+    "@leaktap/linux-x64": "0.4.3",
+    "@leaktap/linux-arm64": "0.4.3",
+    "@leaktap/win32-x64": "0.4.3"
   }
 }

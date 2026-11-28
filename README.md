@@ -7,9 +7,14 @@
 
 Use Gitleaks or TruffleHog for your git history. Use `leaktap` for everything git never sees: local AI agent transcripts (`~/.claude`, `~/.codex`, `~/.cursor`, `~/.gemini`), SQLite state, `.mcp.json` configs, and live agent network traffic.
 
-Live session wrapping works with **Claude Code** (`claude`), **Codex CLI** (`codex`), **Antigravity CLI** (`agy`), **Gemini CLI** (`gemini`), and local MCP servers (plus OpenRouter, DeepSeek, xAI, and Groq API endpoints). Offline `scan` also checks local state, MCP configs, and rule files left by Cursor, Windsurf, Cline, Roo Code, Zed, JetBrains Junie, Amazon Q, Kiro, Augment, Trae, Continue, and Aider.
+Live session wrapping works with **Claude Code** (`claude`), **Codex CLI** (`codex`), **Antigravity CLI** (`agy`), and local MCP servers (plus OpenRouter, DeepSeek, xAI, and Groq API endpoints). Offline `scan` also checks local state, MCP configs, and rule files left by Cursor, Windsurf, Cline, Roo Code, Zed, JetBrains Junie, Amazon Q, Kiro, Augment, Trae, Continue, and Aider.
 
 > **2026 Top 20 MCP Audit ([full write-up & dataset](docs/mcp-top-20-audit.md)):** We audited and wiretapped the 20 most-starred standalone MCP servers on GitHub (`629,809` stars combined) with `leaktap`. **25% (`5 / 20`)** opened non-API outbound HTTPS connections on startup before any tool ran (telemetry, release checks, or a `140` to `190 MB` browser download), **35% (`7 / 20`)** ship default-on telemetry (**2** without mentioning it in their root `README.md`), **10% (`2 / 20`)** pass live API keys via CLI flags visible in `ps aux`, and **0 / 20** had poisoned live tool descriptions across `470` tools.
+
+```bash
+# macOS / Linux quickstart (runs offline, 0 network requests)
+brew install vssinghh/tap/leaktap && leaktap
+```
 
 ![leaktap offline scan and live secret blocking](docs/assets/demo.svg)
 
@@ -24,15 +29,15 @@ brew install vssinghh/tap/leaktap
 Or build from a tagged release with `cargo`:
 
 ```bash
-cargo install --git https://github.com/vssinghh/leaktap --tag v0.4.2 --locked
+cargo install --git https://github.com/vssinghh/leaktap --tag v0.4.3 --locked
 ```
 
 Or download a prebuilt binary on macOS or Linux (read the script before running it):
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/vssinghh/leaktap/v0.4.2/install.sh
+curl -fsSLO https://raw.githubusercontent.com/vssinghh/leaktap/v0.4.3/install.sh
 less install.sh
-LEAKTAP_VERSION=v0.4.2 sh install.sh
+LEAKTAP_VERSION=v0.4.3 sh install.sh
 
 # Optional: verify GitHub Actions build attestation
 gh attestation verify ~/.local/bin/leaktap --repo vssinghh/leaktap
@@ -76,7 +81,7 @@ LEAKTAP_FINGERPRINT_SALT="$SARIF_SALT" leaktap scan . --policy-git-ref origin/ma
 
 ### Watch, block, or redact live CLI sessions
 
-Start `claude`, `codex`, `agy`, or `gemini` through `leaktap`. Extra flags pass straight to the CLI:
+Start `claude`, `codex`, or `agy` through `leaktap`. Extra flags pass straight to the CLI:
 
 ```bash
 # Watch outgoing prompts, scrub extra shell secrets, and log child sockets
@@ -146,6 +151,9 @@ Opens a 4-tab view (`Transcript Leaks`, `MCP / Plugin Risks`, `Live Wiretap`, an
 
 For test keys in source or config files, add `# leaktap:ignore` on the same line (or `// leaktap:ignore[rule-id]`, `/* leaktap:ignore */`, `<!-- leaktap:ignore -->`, or `# leaktap:ignore-next-line` above it). These comments are turned off under `--policy-git-ref` and `--no-inline-ignore`, do not apply to chat logs, backups, SQLite files, or AI state folders (`.claude/`, `.codex/`, `.gemini/`, `.cursor/`), and never silence MCP, plugin, or hook alerts.
 
+<details>
+<summary>Example <code>.leaktap.toml</code> allowlist and custom rule</summary>
+
 ```toml
 # Optional secret salt for `[fp:...]` IDs and SARIF fingerprints
 # (prefer setting LEAKTAP_FINGERPRINT_SALT in CI secrets rather than committing it):
@@ -172,6 +180,8 @@ anchors = ["acme_live_"]
 pattern = 'acme_live_[A-Za-z0-9]{24,64}'
 min_entropy = 3.2
 ```
+
+</details>
 
 ### List detection rules
 
