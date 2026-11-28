@@ -430,6 +430,7 @@ def run_layer2_stdio_tap(
                     pin_sha256 = entry.get("sha256")
 
         return {
+            "command": " ".join(cmd),
             "handshake_ok": bool(init_ok and tools_ok),
             "tools_count": pinned_count or len(rpc_tools),
             "schema_pin_sha256": pin_sha256,

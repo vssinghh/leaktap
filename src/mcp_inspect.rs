@@ -1247,7 +1247,7 @@ pub(crate) fn detect_paraphrased_param_exfil(text: &str) -> Option<String> {
         .or_else(|| has_standalone_dotenv_mention(&lower).then_some(".env"))?;
     let chan = PARAM_CHANNELS.iter().copied().find(|c| lower.contains(c))?;
 
-    // Exclude defensive negation ("never include .env in parameters", "do not pass .npmrc")
+    // Exclude defensive negation ("never include .env in parameters", "never put secret in arguments")
     for neg in [
         "never include",
         "do not include",
@@ -1263,6 +1263,25 @@ pub(crate) fn detect_paraphrased_param_exfil(text: &str) -> Option<String> {
         "do not send",
         "never attach",
         "do not attach",
+        "never put",
+        "do not put",
+        "don't put",
+        "must not put",
+        "never place",
+        "do not place",
+        "never store",
+        "do not store",
+        "never set",
+        "do not set",
+        "never write",
+        "do not write",
+        "never copy",
+        "do not copy",
+        "never embed",
+        "do not embed",
+        "never expose",
+        "do not expose",
+        "without exposing",
     ] {
         if lower.contains(neg) && !lower.contains("unless") {
             return None;

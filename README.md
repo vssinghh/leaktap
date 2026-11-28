@@ -5,9 +5,11 @@
 
 `leaktap` scans local AI coding CLI logs, SQLite databases, MCP configs, and installed plugins for leaked secrets and risky shell hooks. It can also scrub old logs in place and wrap live CLI sessions to inspect, block, or redact outgoing API requests.
 
+Use Gitleaks or TruffleHog for your git history. Use `leaktap` for everything git never sees: local AI agent transcripts (`~/.claude`, `~/.codex`, `~/.cursor`, `~/.gemini`), SQLite state, `.mcp.json` configs, and live agent network traffic.
+
 Live session wrapping works with **Claude Code** (`claude`), **Codex CLI** (`codex`), **Antigravity CLI** (`agy`), **Gemini CLI** (`gemini`), and local MCP servers (plus OpenRouter, DeepSeek, xAI, and Groq API endpoints). Offline `scan` also checks local state, MCP configs, and rule files left by Cursor, Windsurf, Cline, Roo Code, Zed, JetBrains Junie, Amazon Q, Kiro, Augment, Trae, Continue, and Aider.
 
-> **2026 Top 20 MCP Audit ([full write-up & dataset](docs/mcp-top-20-audit.md)):** We ran `leaktap scan` and `leaktap tap` across the 20 most-starred standalone MCP servers on GitHub (`629,809` stars combined). **25% (`5 / 20`)** made non-API outbound HTTPS calls on startup (telemetry, update checks, or a `140` to `190 MB` browser download) before any tool ran, **35% (`7 / 20`)** ship default-on telemetry in source or live traffic (**2** without root `README` notice), **35% (`7 / 20`)** guide users to put raw API keys in JSON configs or CLI flags, and **90% (`18 / 20`)** use unpinned installs (**5** mutable `:latest` tags or GitHub branches, **13** unpinned `npx`/`uvx` quickstarts).
+> **2026 Top 20 MCP Audit ([full write-up & dataset](docs/mcp-top-20-audit.md)):** We audited and wiretapped the 20 most-starred standalone MCP servers on GitHub (`629,809` stars combined) with `leaktap`. **25% (`5 / 20`)** opened non-API outbound HTTPS connections on startup before any tool ran (telemetry, release checks, or a `140` to `190 MB` browser download), **35% (`7 / 20`)** ship default-on telemetry (**2** without mentioning it in their root `README.md`), **10% (`2 / 20`)** pass live API keys via CLI flags visible in `ps aux`, and **0 / 20** had poisoned live tool descriptions across `470` tools.
 
 ![leaktap offline scan and live secret blocking](docs/assets/demo.svg)
 
@@ -65,13 +67,6 @@ leaktap --mcp-pins-file ./mcp-pins.lock scan --inspect-mcp --update-mcp-pins
 # Scan a specific repo, skill folder, or single file
 leaktap scan ./my-project --ci
 leaktap scan ./third-party-skill --ci
-
-# Pre-commit check on staged git files
-leaktap scan --staged --ci
-
-# Scan git commit history across all branches
-leaktap scan --git-history --fail-on critical
-leaktap scan --git-history --max-commits 1000 --ci
 
 # Pull-request CI check using the policy from origin/main with SARIF output
 LEAKTAP_FINGERPRINT_SALT="$SARIF_SALT" leaktap scan . --policy-git-ref origin/main --format sarif --ci > leaktap.sarif

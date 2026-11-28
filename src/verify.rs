@@ -10,7 +10,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -47,7 +46,7 @@ struct VerifyTask {
 /// Opt-in (`leaktap scan --verify`) read-only live credential check against provider APIs.
 /// Populates `verified: Some(true | false)` and `verification_detail` without storing raw secrets.
 pub fn verify_secret_findings(findings: &mut [TranscriptFinding], engine: &RuleEngine) {
-    let mut file_text_cache: HashMap<(PathBuf, String), Option<String>> = HashMap::new();
+    let mut file_text_cache: HashMap<PathBuf, Option<String>> = HashMap::new();
     let mut queued_keys: HashMap<(String, String), usize> = HashMap::new();
     let mut tasks: Vec<VerifyTask> = Vec::new();
 
@@ -60,10 +59,10 @@ pub fn verify_secret_findings(findings: &mut [TranscriptFinding], engine: &RuleE
             continue;
         }
 
-        let file_key = (finding.first_path.clone(), finding.first_file.clone());
+        let file_key = finding.first_path.clone();
         let maybe_text = file_text_cache
             .entry(file_key)
-            .or_insert_with(|| load_source_text(&finding.first_path, &finding.first_file));
+            .or_insert_with(|| load_source_text(&finding.first_path));
 
         let Some(ref src_text) = maybe_text else {
             continue;
@@ -189,37 +188,7 @@ fn is_verifiable_provider_rule(rule_id: &str) -> bool {
     )
 }
 
-fn load_source_text(path: &Path, display_file: &str) -> Option<String> {
-    if let Some(rest) = display_file.strip_prefix("git:") {
-        if let Some((rev, rel_path)) = rest.split_once(':') {
-            let spec = if rev == "staged" {
-                format!(":{rel_path}")
-            } else {
-                format!("{rev}:{rel_path}")
-            };
-            let mut repo_dir = path.parent();
-            while let Some(dir) = repo_dir {
-                if dir.join(".git").exists() {
-                    break;
-                }
-                repo_dir = dir.parent();
-            }
-            if let Some(root) = repo_dir {
-                if let Ok(out) = Command::new("git")
-                    .arg("-C")
-                    .arg(root)
-                    .arg("show")
-                    .arg(&spec)
-                    .output()
-                {
-                    if out.status.success() {
-                        return Some(String::from_utf8_lossy(&out.stdout).into_owned());
-                    }
-                }
-            }
-        }
-    }
-
+fn load_source_text(path: &Path) -> Option<String> {
     if let Some(mut sqlite_corpus) =
         crate::scanner::extract_sqlite_text_corpus(path, MAX_VERIFY_FILE_BYTES as usize)
     {

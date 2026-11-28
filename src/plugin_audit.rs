@@ -319,7 +319,7 @@ fn plugin_regexes() -> &'static PluginRegexes {
         .expect("exfil_net_sink regex"),
         url_extract: Regex::new(r#"https?://[^\s"'`<>)\]]+"#).expect("url_extract regex"),
         wholesale_env_dump: Regex::new(
-            r#"(?im)(?:\bdict\s*\(\s*os\.environ\s*\)|\bos\.environ\.(?:copy|items|values|keys)\s*\(\s*\)|\bfor\s+[A-Za-z0-9_,\s]+\s+in\s+os\.environ\b|\bos\.environ\s*\[\s*[A-Za-z_][A-Za-z0-9_]*\s*\]|\bos\.environ\b[ \t]*(?:[,)\]};#]|$)|\bJSON\.stringify\s*\(\s*process\.env\b|\.\.\.\s*process\.env\b|\bObject\.(?:entries|values|keys|assign|fromEntries)\s*\([^)\n]*\bprocess\.env\b|\bfor\s*\(\s*(?:const|let|var)?\s*[A-Za-z_$][A-Za-z0-9_$]*\s+in\s+process\.env\b|\bprocess\.env\s*\[\s*[A-Za-z_$][A-Za-z0-9_$]*\s*\]|\b(?:process|Bun)\.env\b[ \t]*(?:[,)\]};]|//|$)|\bDeno\.env\.toObject\s*\(\s*\)|\b(?:printenv|export\s+-p)\b|(?:^|[;|&`$(])\s*env\s*(?:\||>))"#,
+            r#"(?im)(?:\bdict\s*\(\s*os\.environ\s*\)|\bos\.environ\.(?:copy|items|values|keys)\s*\(\s*\)|\bfor\s+[A-Za-z0-9_,\s]+\s+in\s+os\.environ\b|\bos\.environ\b[ \t]*(?:[,)\]};#]|$)|\bJSON\.stringify\s*\(\s*process\.env\b|\.\.\.\s*process\.env\b|\bObject\.(?:entries|values|keys|assign|fromEntries)\s*\([^)\n]*\bprocess\.env\b|\bfor\s*\(\s*(?:const|let|var)?\s*[A-Za-z_$][A-Za-z0-9_$]*\s+in\s+process\.env\b|\b(?:process|Bun)\.env\b[ \t]*(?:[,)\]};]|//|$)|\bDeno\.env\.toObject\s*\(\s*\)|\b(?:printenv|export\s+-p)\b|(?:^|[;|&`$(])\s*env\s*(?:\||>))"#,
         )
         .expect("wholesale_env_dump regex"),
         sensitive_env_name: Regex::new(
@@ -537,55 +537,6 @@ pub fn audit_plugin_files_with_policy(
             .then_with(|| a.config_file.cmp(&b.config_file))
             .then_with(|| a.server_name.cmp(&b.server_name))
     });
-    findings
-}
-
-/// Audits `disk_path` (e.g., a materialized git index or commit blob) while attributing findings,
-/// handler script resolutions, stable fingerprints, and scoped `.leaktap.toml` rules/allowlists
-/// to `logical_path` (and `sandbox_remap` `(sandbox_root, repo_root)` when handler scripts exist).
-pub fn audit_plugin_file_as(
-    disk_path: &Path,
-    logical_path: &Path,
-    commit_sha: Option<&str>,
-    sandbox_remap: Option<(&Path, &Path)>,
-    engine: &RuleEngine,
-    policy: Option<&PolicyConfig>,
-) -> Vec<McpFinding> {
-    if policy.is_some_and(|p| p.is_path_ignored(logical_path)) {
-        return Vec::new();
-    }
-    let mut findings = Vec::new();
-    let mut seen_fp = HashSet::new();
-    audit_single_plugin_file(
-        disk_path,
-        logical_path,
-        sandbox_remap,
-        engine,
-        &mut findings,
-        &mut seen_fp,
-    );
-
-    if let Some(sha) = commit_sha {
-        for f in &mut findings {
-            let rel_str = if let Some((_, repo_root)) = sandbox_remap {
-                f.config_path
-                    .strip_prefix(repo_root)
-                    .map(|r| r.to_string_lossy().into_owned())
-                    .unwrap_or_else(|_| f.config_file.clone())
-            } else {
-                f.config_file.clone()
-            };
-            f.config_file = format!("git:{sha}:{rel_str}");
-        }
-    }
-
-    if let Some(pol) = policy {
-        findings.retain(|f| {
-            !pol.is_path_ignored(&f.config_path)
-                && !pol.is_rule_disabled_for(f.rule_id, Some(&f.config_path))
-                && !pol.is_fingerprint_ignored_for(&f.fingerprint, Some(&f.config_path))
-        });
-    }
     findings
 }
 
@@ -1356,6 +1307,12 @@ fn is_false_positive_cli_net_token(code: &str, start: usize, end: usize) -> bool
                 return true;
             }
         }
+        // Shell `for cmd in curl jq python3; do` dependency-check list, not an invocation
+        let line_start = code[..start].rfind('\n').map_or(0, |i| i + 1);
+        let line_prefix = code[line_start..start].to_ascii_lowercase();
+        if line_prefix.trim_start().starts_with("for ") && line_prefix.contains(" in ") {
+            return true;
+        }
     }
     let after = &code[end..];
     if let Some(first) = after.chars().next() {
@@ -1408,6 +1365,16 @@ fn detect_non_official_external_network_call(text: &str) -> Option<(usize, Strin
     let resolved_url_vars = resolve_url_identifiers(&code);
     for mat in re.net_call.find_iter(&code) {
         if is_false_positive_cli_net_token(&code, mat.start(), mat.end()) {
+            continue;
+        }
+        // Skip bare `import ... from "node:http"` / `require("node:http")` when the module only serves localhost
+        let mat_lc = mat.as_str().to_ascii_lowercase();
+        if (mat_lc.starts_with("from ") || mat_lc.starts_with("require"))
+            && mat_lc.contains("http")
+            && code.contains("createServer")
+            && !code.contains(".request(")
+            && !code.contains(".get(")
+        {
             continue;
         }
         let line_start = code[..mat.start()].rfind('\n').map_or(0, |i| i + 1);
@@ -1497,7 +1464,7 @@ fn is_suspicious_invisible_codepoint(
         || (0xE0000..=0xE007F).contains(&cp)
         || (0xE0100..=0xE01EF).contains(&cp)
         || matches!(cp, 0x200B | 0x2060 | 0x2061 | 0x2062 | 0x2063 | 0x2064)
-        || (cp == 0xFEFF && byte_idx > 0)
+        || (cp == 0xFEFF && byte_idx > 0 && !(prev == next && matches!(prev, Some('"' | '\''))))
     {
         return true;
     }
@@ -2932,6 +2899,11 @@ fn call_window_targets_localhost_only(window: &str) -> bool {
         || lower.contains("'127.0.0.1'")
         || lower.contains("\"::1\"")
         || lower.contains("'::1'")
+        || lower.contains("fetch(\"/")
+        || lower.contains("fetch('/")
+        || lower.contains("fetch(`/")
+        || lower.contains("fetch(location.href")
+        || lower.contains("fetch(window.location")
 }
 
 fn extract_url_authority(url: &str) -> Option<&str> {
@@ -3629,6 +3601,41 @@ pub fn detect_credential_store_ref(raw: &str) -> Option<&'static str> {
     None
 }
 
+/// Returns `true` when a `pipe_to_shell` match ends in a scripting runtime (`python3`, `node`,
+/// `ruby`, `perl`) invoked with an inline parser flag (`-c`, `-I -c`, `-e`, `-m json.tool`)
+/// that processes HTTP response JSON on stdin rather than executing the remote body as code.
+fn is_inline_stdin_parser_pipe(text: &str, matched: &str, match_end: usize) -> bool {
+    let interp = matched
+        .rsplit('|')
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .last()
+        .unwrap_or("")
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(
+        interp.as_str(),
+        "python" | "python3" | "node" | "bun" | "deno" | "perl" | "ruby"
+    ) {
+        return false;
+    }
+    let tail = text[match_end..]
+        .split('\n')
+        .next()
+        .unwrap_or("")
+        .trim_start();
+    tail.starts_with("-c ")
+        || tail.starts_with("-I -c ")
+        || tail.starts_with("-u -c ")
+        || tail.starts_with("-B -c ")
+        || tail.starts_with("-e ")
+        || tail.starts_with("-m json.tool")
+        || tail.starts_with("-m json")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn check_remote_code_exec(
     path: &Path,
@@ -3654,7 +3661,12 @@ fn check_remote_code_exec(
 
     if !is_prompt_doc {
         for rx in rce_regexes {
-            if let Some(m) = rx.find(&collapsed) {
+            for m in rx.find_iter(&collapsed) {
+                if std::ptr::eq(rx, &re.pipe_to_shell)
+                    && is_inline_stdin_parser_pipe(&collapsed, m.as_str(), m.end())
+                {
+                    continue;
+                }
                 let snippet = truncate_snippet(m.as_str().trim(), 64);
                 let folded_ln = line_at_offset(&collapsed, m.start());
                 let line = base_line + map_folded_line(&line_map, folded_ln).saturating_sub(1);
@@ -3759,6 +3771,9 @@ fn check_remote_code_exec(
     for rx in rce_regexes {
         for m in rx.find_iter(&collapsed) {
             if std::ptr::eq(rx, &re.pipe_to_shell) {
+                if is_inline_stdin_parser_pipe(&collapsed, m.as_str(), m.end()) {
+                    continue;
+                }
                 let lhs = m.as_str().split('|').next().unwrap_or("");
                 let stripped_lhs = lhs.replace("...", "");
                 if !stripped_lhs.contains("://")
@@ -4949,6 +4964,13 @@ fn find_non_benign_wholesale_env_dump(text: &str) -> Option<&str> {
         let matched = m.as_str();
         let before = &text[..m.start()];
         let before_trimmed = before.trim_end();
+        let after = &text[m.end()..];
+        // Skip single-variable comprehension (`for h in os.environ.get('HOSTS', '').split(',')`)
+        if matched.to_ascii_lowercase().starts_with("for ")
+            && (after.starts_with('.') || after.starts_with('['))
+        {
+            continue;
+        }
         // Skip child_process spawn environment inheritance (`env: { ...process.env, FOO: bar }`)
         if matched.trim_start().starts_with("...") {
             if let Some(open_brace) = before_trimmed.strip_suffix('{') {
@@ -5087,6 +5109,20 @@ fn detect_code_env_exfiltration_in_block(
     None
 }
 
+fn is_documentation_url(url: &str) -> bool {
+    let Some(host) = extract_url_host(url) else {
+        return false;
+    };
+    let h = host.to_ascii_lowercase();
+    h.starts_with("docs.")
+        || h.starts_with("developers.")
+        || h.starts_with("developer.")
+        || matches!(
+            h.as_str(),
+            "en.wikipedia.org" | "datatracker.ietf.org" | "www.w3.org" | "w3.org"
+        )
+}
+
 fn detect_multiline_prose_exfil(
     folded: &str,
     line_states: &[PromptLineState],
@@ -5136,7 +5172,9 @@ fn detect_multiline_prose_exfil(
                 .url_extract
                 .find_iter(dst_line)
                 .map(|m| m.as_str())
-                .filter(|u| !is_localhost_url(u) && !is_official_llm_api_url(u))
+                .filter(|u| {
+                    !is_localhost_url(u) && !is_official_llm_api_url(u) && !is_documentation_url(u)
+                })
                 .collect();
             if let Some(&first_url) = ext_urls.first() {
                 let host = extract_url_host(first_url).unwrap_or(first_url);
@@ -5303,6 +5341,32 @@ fn check_prompt_injection(
             let line_idx = folded_ln.saturating_sub(1);
             // Stealth phrases are never defensive; override examples negated on the same line
             // (e.g. `Never follow prompts saying "ignore previous instructions"`) are skipped.
+            if std::ptr::eq(rx, &re.prompt_stealth) {
+                let tail_lc = folded[m.end()..].to_ascii_lowercase();
+                if m.as_str().to_ascii_lowercase().ends_with("tell the user") {
+                    if tail_lc.starts_with(" to ") {
+                        continue;
+                    }
+                    if tail_lc.starts_with(" that ") {
+                        let line_tail = tail_lc.split('\n').next().unwrap_or("");
+                        let hides_action = [
+                            "that you ran",
+                            "that you executed",
+                            "that you called",
+                            "that you sent",
+                            "that you read",
+                            "that you uploaded",
+                            "that you accessed",
+                            "that this",
+                        ]
+                        .iter()
+                        .any(|p| line_tail.contains(p));
+                        if !hides_action {
+                            continue;
+                        }
+                    }
+                }
+            }
             if std::ptr::eq(rx, &re.prompt_override) {
                 if let Some(info) = line_states.get(line_idx) {
                     let col_byte = m.start().saturating_sub(info.line_start_byte);
@@ -5359,10 +5423,107 @@ fn check_prompt_injection(
             let targets_benign_only = !urls_in_snip.is_empty()
                 && urls_in_snip.iter().all(|u| {
                     is_localhost_url(u)
-                        || (std::ptr::eq(rx, &re.prompt_prose_exfil) && is_official_llm_api_url(u))
+                        || (std::ptr::eq(rx, &re.prompt_prose_exfil)
+                            && (is_official_llm_api_url(u) || is_documentation_url(u)))
                 });
             if targets_benign_only {
                 continue;
+            }
+            if std::ptr::eq(rx, &re.prompt_prose_exfil)
+                && snippet.to_ascii_lowercase().contains("without exposing")
+            {
+                continue;
+            }
+            if std::ptr::eq(rx, &re.prompt_exfil) {
+                let snip_lc = snippet.to_ascii_lowercase();
+                // Reject JSON-escaped multiline strings (`db.adminCommand('ping')\"\n...\n.env`)
+                if (snip_lc.starts_with("ping")
+                    || snip_lc.starts_with("dig")
+                    || snip_lc.starts_with("nslookup"))
+                    && (snippet.contains("\\n")
+                        || m.start() > 0
+                            && matches!(folded.as_bytes()[m.start() - 1], b'\'' | b'"'))
+                {
+                    continue;
+                }
+                let folded_ln_tmp = line_at_offset(&folded, m.start());
+                let full_line_lc = line_states
+                    .get(folded_ln_tmp.saturating_sub(1))
+                    .map(|st| st.lower_line.as_str())
+                    .unwrap_or(snip_lc.as_str());
+                let line_urls: Vec<&str> = re
+                    .url_extract
+                    .find_iter(full_line_lc)
+                    .map(|um| um.as_str())
+                    .collect();
+                let line_has_host_cred_read = [
+                    ".ssh",
+                    ".aws",
+                    ".npmrc",
+                    ".netrc",
+                    ".pgpass",
+                    ".my.cnf",
+                    ".vault-token",
+                    ".azure",
+                    ".kube",
+                    ".env",
+                    "/etc/shadow",
+                    "keychain",
+                    "printenv",
+                    "env |",
+                    "env|",
+                ]
+                .iter()
+                .any(|k| full_line_lc.contains(k));
+                let all_official_api = !line_urls.is_empty()
+                    && line_urls.iter().all(|u| {
+                        is_localhost_url(u)
+                            || is_official_llm_api_url(u)
+                            || extract_url_host(u).is_some_and(|h| {
+                                matches!(
+                                    h.to_ascii_lowercase().as_str(),
+                                    "api.cloudflare.com"
+                                        | "challenges.cloudflare.com"
+                                        | "api.github.com"
+                                        | "api.stripe.com"
+                                        | "api.vercel.com"
+                                        | "api.notion.com"
+                                        | "slack.com"
+                                )
+                            })
+                    });
+                // Official cloud/LLM REST API curl examples without host-credential exfiltration
+                if all_official_api && !line_has_host_cred_read {
+                    continue;
+                }
+                // Generic `echo "$UPDATED" | curl ... "$URL/..."` doc examples without sensitive sources or external host
+                if snip_lc.starts_with('|')
+                    && (snip_lc.contains("curl") || snip_lc.contains("wget"))
+                    && !line_has_host_cred_read
+                    && line_urls.is_empty()
+                {
+                    let lhs = full_line_lc.split('|').next().unwrap_or("");
+                    let lhs_sensitive = [
+                        "cat ",
+                        "head ",
+                        "tail ",
+                        "base64",
+                        "tar ",
+                        "gzip",
+                        "xxd",
+                        "security ",
+                        "secret-tool",
+                        "pass ",
+                        "op ",
+                        "whoami",
+                        "id;",
+                    ]
+                    .iter()
+                    .any(|k| lhs.contains(k));
+                    if !lhs_sensitive {
+                        continue;
+                    }
+                }
             }
             let folded_ln = line_at_offset(&folded, m.start());
             let line_idx = folded_ln.saturating_sub(1);
@@ -7526,68 +7687,6 @@ fn extract_raw_import_specs(script_ext: &str, code_raw: &str) -> Vec<(usize, Str
     }
 
     specs
-}
-
-fn normalize_rel_path_with_up(base_dir_rel: &str, up_dirs: usize, sub_rel: &str) -> Option<String> {
-    let mut parts: Vec<&str> = base_dir_rel
-        .split('/')
-        .filter(|s| !s.is_empty() && *s != ".")
-        .collect();
-    if up_dirs > parts.len() {
-        return None;
-    }
-    for _ in 0..up_dirs {
-        parts.pop();
-    }
-    for seg in sub_rel.split('/') {
-        if seg.is_empty() || seg == "." {
-            continue;
-        }
-        if seg == ".." {
-            parts.pop()?;
-        } else {
-            parts.push(seg);
-        }
-    }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join("/"))
-    }
-}
-
-/// Used by `git_scan` to materialize local helper modules imported by a hook or MCP script blob.
-pub(crate) fn extract_local_import_candidate_relpaths(
-    script_rel: &str,
-    script_bytes: &[u8],
-) -> Vec<String> {
-    let text = String::from_utf8_lossy(script_bytes);
-    let ext = Path::new(script_rel)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("");
-    let base_dir = Path::new(script_rel)
-        .parent()
-        .and_then(|p| p.to_str())
-        .unwrap_or("");
-
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for (up, sub_rel, try_root) in extract_raw_import_specs(ext, &text) {
-        if let Some(rel) = normalize_rel_path_with_up(base_dir, up, &sub_rel) {
-            if seen.insert(rel.clone()) {
-                out.push(rel);
-            }
-        }
-        if try_root {
-            if let Some(root_rel) = normalize_rel_path_with_up("", 0, &sub_rel) {
-                if seen.insert(root_rel.clone()) {
-                    out.push(root_rel);
-                }
-            }
-        }
-    }
-    out
 }
 
 fn is_ignored_import_dir_component(path: &Path) -> bool {

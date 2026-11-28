@@ -6,7 +6,7 @@ use std::path::PathBuf;
     name = "leaktap",
     version,
     about = "Offline secret/MCP/plugin auditor, terminal UI, and cooperative user-space DLP wrapper for AI coding CLIs.",
-    long_about = "leaktap is built for AI coding CLIs — Claude Code, Codex CLI, Antigravity CLI, and Gemini CLI — plus local MCP servers and marketplace plugins.\n\nSecurity boundary: `leaktap` provides offline secret/MCP/plugin auditing and cooperative user-space DLP (`*_BASE_URL` HTTP proxy + env scrubbing + 2ms Linux `/proc` / 150ms macOS `lsof` user-space socket polling). Interactive CLI shorthands inspect LLM HTTP traffic (including MCP `tools[]` & `tool_result` blocks) while keeping direct TTY stdio; wrap an MCP server command with `leaktap tap -- ...` to inspect raw non-TTY stdio JSON-RPC pipes. It is not a kernel eBPF/network-namespace sandbox — pair with `bubblewrap`, `sandbox-exec`, or a container firewall when running untrusted code.\n\nQuickstart:\n  leaktap                          Scan local chat logs, SQLite state, MCP configs, and plugins/hooks/skills\n  leaktap scan --all --ci          Scan workspace + global AI stores and fail CI/pre-commit on HIGH/CRITICAL\n  leaktap scan --verify            Verify whether detected API keys/tokens are still live\n  leaktap scan --inspect-mcp       Query configured MCP servers for tool poisoning & schema rug-pulls\n  leaktap ui                       Open the interactive 4-tab terminal UI\n  leaktap claude                   Start Claude Code with live HTTP API, env, and socket watching\n  leaktap --block-secrets claude   Actively block outgoing prompts/tool results with secrets or CRITICAL injection\n  leaktap --redact-secrets claude  Scrub secrets to [REDACTED_BY_LEAKTAP] in-transit (fails closed if unredactable)"
+    long_about = "leaktap is built for AI coding CLIs (Claude Code, Codex CLI, Antigravity CLI, and Gemini CLI) plus local MCP servers and marketplace plugins.\n\nSecurity boundary: `leaktap` provides offline secret/MCP/plugin auditing and cooperative user-space DLP (`*_BASE_URL` HTTP proxy + env scrubbing + 15ms Linux `/proc` / 500ms macOS `lsof` user-space socket polling). Interactive CLI shorthands inspect LLM HTTP traffic (including MCP `tools[]` & `tool_result` blocks) while keeping direct TTY stdio; wrap an MCP server command with `leaktap tap -- ...` to inspect raw non-TTY stdio JSON-RPC pipes. It is not a kernel eBPF/network-namespace sandbox; pair with `bubblewrap`, `sandbox-exec`, or a container firewall when running untrusted code.\n\nQuickstart:\n  leaktap                          Scan local chat logs, SQLite state, MCP configs, and plugins/hooks/skills\n  leaktap scan --all --ci          Scan workspace + global AI stores and fail CI on HIGH/CRITICAL\n  leaktap scan --verify            Verify whether detected API keys/tokens are still live\n  leaktap scan --inspect-mcp       Query configured MCP servers for tool poisoning & schema rug-pulls\n  leaktap ui                       Open the interactive 4-tab terminal UI\n  leaktap claude                   Start Claude Code with live HTTP API, env, and socket watching\n  leaktap --block-secrets claude   Actively block outgoing prompts/tool results with secrets or CRITICAL injection\n  leaktap --redact-secrets claude  Scrub secrets to [REDACTED_BY_LEAKTAP] in-transit (fails closed if unredactable)"
 )]
 pub struct Cli {
     /// Explicit path to a trusted `.leaktap.toml` or `.leaktapignore` policy file
@@ -162,18 +162,6 @@ pub struct ScanArgs {
     /// Exit with code 1 if any finding meets or exceeds this severity (default `none` exits 0 for interactive use; pass `--ci` or `--fail-on high` in CI/pre-commit)
     #[arg(long, value_enum, default_value_t = FailThreshold::None)]
     pub fail_on: FailThreshold,
-
-    /// Scan staged git diff additions (`git diff --cached -U0`) for pre-commit secret & config checks
-    #[arg(long)]
-    pub staged: bool,
-
-    /// Scan git commit history patches across all refs (`git log --all -p -U0`) for historical leaks
-    #[arg(long)]
-    pub git_history: bool,
-
-    /// Optional cap on the number of git commits scanned when `--git-history` is enabled (scans full history by default)
-    #[arg(long)]
-    pub max_commits: Option<usize>,
 
     /// Optional `.leaktap.toml` policy file path
     #[arg(skip)]

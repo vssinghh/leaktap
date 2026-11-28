@@ -147,55 +147,6 @@ pub fn audit_mcp_configs_with_policy(
     findings
 }
 
-/// Audits `disk_path` (e.g., a materialized git index or commit blob) while attributing findings,
-/// stable fingerprints, and scoped `.leaktap.toml` rules/allowlists to `logical_path`.
-pub fn audit_mcp_file_as(
-    disk_path: &Path,
-    logical_path: &Path,
-    display_override: Option<&str>,
-    engine: &RuleEngine,
-    policy: Option<&PolicyConfig>,
-) -> Vec<McpFinding> {
-    audit_mcp_file_as_with_roots(
-        disk_path,
-        logical_path,
-        display_override,
-        None,
-        engine,
-        policy,
-    )
-}
-
-pub fn audit_mcp_file_as_with_roots(
-    disk_path: &Path,
-    logical_path: &Path,
-    display_override: Option<&str>,
-    sandbox_remap: Option<(&Path, &Path)>,
-    engine: &RuleEngine,
-    policy: Option<&PolicyConfig>,
-) -> Vec<McpFinding> {
-    if policy.is_some_and(|p| p.is_path_ignored(logical_path)) {
-        return Vec::new();
-    }
-    let mut findings = Vec::new();
-    audit_single_mcp_file(
-        disk_path,
-        logical_path,
-        display_override,
-        sandbox_remap,
-        engine,
-        &mut findings,
-    );
-    if let Some(pol) = policy {
-        findings.retain(|f| {
-            !pol.is_path_ignored(&f.config_path)
-                && !pol.is_rule_disabled_for(f.rule_id, Some(&f.config_path))
-                && !pol.is_fingerprint_ignored_for(&f.fingerprint, Some(&f.config_path))
-        });
-    }
-    findings
-}
-
 fn audit_single_mcp_file(
     disk_path: &Path,
     logical_path: &Path,
