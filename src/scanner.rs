@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const MAX_SQLITE_SCAN_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const SQLITE_STREAM_CHUNK_BYTES: usize = 256 * 1024;
@@ -80,9 +81,23 @@ struct GroupedEntry {
 }
 
 pub fn scan_transcripts(files: &[PathBuf], engine: &RuleEngine) -> TranscriptScanResult {
+    scan_transcripts_with_progress(files, engine, None)
+}
+
+pub fn scan_transcripts_with_progress(
+    files: &[PathBuf],
+    engine: &RuleEngine,
+    progress_counter: Option<&AtomicUsize>,
+) -> TranscriptScanResult {
     let per_file: Vec<PerFileResult> = files
         .par_iter()
-        .filter_map(|path| scan_single_file(path, engine))
+        .filter_map(|path| {
+            let res = scan_single_file(path, engine);
+            if let Some(counter) = progress_counter {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+            res
+        })
         .collect();
 
     let files_scanned = per_file.len();
@@ -185,18 +200,6 @@ pub fn scan_transcripts(files: &[PathBuf], engine: &RuleEngine) -> TranscriptSca
 
 fn scan_single_file(path: &Path, engine: &RuleEngine) -> Option<PerFileResult> {
     scan_single_file_impl(path, path, None, engine)
-}
-
-/// Scans `disk_path` (such as a materialized staged git blob) while attributing hits and
-/// path-scoped `.leaktap.toml` rules/allowlists to `logical_path`.
-pub fn scan_single_file_as(
-    disk_path: &Path,
-    logical_path: &Path,
-    display_override: Option<&str>,
-    engine: &RuleEngine,
-) -> Option<(u64, Vec<FileHit>)> {
-    scan_single_file_impl(disk_path, logical_path, display_override, engine)
-        .map(|pf| (pf.bytes, pf.hits))
 }
 
 fn scan_single_file_impl(
@@ -966,12 +969,30 @@ fn scan_sqlite_strings_as(
     );
 
     // 2. Secondary pass: stream printable runs across the raw file to catch deleted/freelist slack bytes,
-    // deduplicating by secret fingerprint.
+    // batching runs separated by `\n` into 64 KiB chunks so binary pages do not invoke RuleEngine per 16-byte fragment.
     let mut file = File::open(disk_path).ok()?;
     let mut io_buf = vec![0u8; SQLITE_STREAM_CHUNK_BYTES];
     let mut run_buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut batch_buf: Vec<u8> = Vec::with_capacity(64 * 1024);
     let mut raw_hits = Vec::new();
     let mut total_bytes = 0u64;
+
+    let flush_raw_batch = |batch: &mut Vec<u8>,
+                           seen: &mut HashSet<String>,
+                           out_hits: &mut Vec<FileHit>,
+                           tmp_hits: &mut Vec<FileHit>| {
+        if batch.is_empty() {
+            return;
+        }
+        tmp_hits.clear();
+        scan_sqlite_chunk(batch, logical_path, &display_file, engine, tmp_hits);
+        for h in tmp_hits.drain(..) {
+            if seen.insert(h.fingerprint.clone()) {
+                out_hits.push(h);
+            }
+        }
+        batch.clear();
+    };
 
     loop {
         let n = match file.read(&mut io_buf) {
@@ -986,6 +1007,7 @@ fn scan_sqlite_strings_as(
             if is_text_byte {
                 run_buf.push(b);
                 if run_buf.len() >= SQLITE_MAX_RUN_BYTES {
+                    flush_raw_batch(&mut batch_buf, &mut seen_fps, &mut hits, &mut raw_hits);
                     scan_sqlite_chunk(&run_buf, logical_path, &display_file, engine, &mut raw_hits);
                     for h in raw_hits.drain(..) {
                         if seen_fps.insert(h.fingerprint.clone()) {
@@ -997,11 +1019,10 @@ fn scan_sqlite_strings_as(
                 }
             } else {
                 if run_buf.len() >= 16 {
-                    scan_sqlite_chunk(&run_buf, logical_path, &display_file, engine, &mut raw_hits);
-                    for h in raw_hits.drain(..) {
-                        if seen_fps.insert(h.fingerprint.clone()) {
-                            hits.push(h);
-                        }
+                    batch_buf.extend_from_slice(&run_buf);
+                    batch_buf.push(b'\n');
+                    if batch_buf.len() >= 64 * 1024 {
+                        flush_raw_batch(&mut batch_buf, &mut seen_fps, &mut hits, &mut raw_hits);
                     }
                 }
                 run_buf.clear();
@@ -1010,13 +1031,10 @@ fn scan_sqlite_strings_as(
     }
 
     if run_buf.len() >= 16 {
-        scan_sqlite_chunk(&run_buf, logical_path, &display_file, engine, &mut raw_hits);
-        for h in raw_hits.drain(..) {
-            if seen_fps.insert(h.fingerprint.clone()) {
-                hits.push(h);
-            }
-        }
+        batch_buf.extend_from_slice(&run_buf);
+        batch_buf.push(b'\n');
     }
+    flush_raw_batch(&mut batch_buf, &mut seen_fps, &mut hits, &mut raw_hits);
 
     Some(PerFileResult {
         bytes: total_bytes,
@@ -1389,13 +1407,15 @@ fn scan_sqlite_btree_records(
                 }
 
                 append_sqlite_record_columns(&assembled, text_encoding, &mut batch_buf);
-                flush_batch(
-                    &mut batch_buf,
-                    seen_fps,
-                    hits,
-                    &mut cell_hits,
-                    &mut corpus_out,
-                );
+                if batch_buf.len() >= 48 * 1024 {
+                    flush_batch(
+                        &mut batch_buf,
+                        seen_fps,
+                        hits,
+                        &mut cell_hits,
+                        &mut corpus_out,
+                    );
+                }
             }
         }
     }
@@ -1489,6 +1509,21 @@ fn append_sqlite_record_columns(payload: &[u8], text_encoding: u32, out: &mut Ve
         body_pos += col_len;
 
         if !(is_text || is_blob) || col_len == 0 {
+            prev_key_col = None;
+            continue;
+        }
+        // Skip binary media/archive BLOB columns (PNG, JPEG, GIF, WebP, PDF, ZIP)
+        if is_blob
+            && (col_bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                || col_bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+                || col_bytes.starts_with(b"GIF87a")
+                || col_bytes.starts_with(b"GIF89a")
+                || (col_bytes.len() >= 12
+                    && col_bytes.starts_with(b"RIFF")
+                    && &col_bytes[8..12] == b"WEBP")
+                || col_bytes.starts_with(b"%PDF-")
+                || col_bytes.starts_with(b"PK\x03\x04"))
+        {
             prev_key_col = None;
             continue;
         }
@@ -1598,24 +1633,57 @@ fn scan_sqlite_chunk(
     hits: &mut Vec<FileHit>,
 ) {
     let text = String::from_utf8_lossy(chunk);
-    let mut hints = crate::rules::DocHints::from_text(&text);
+    let mut chunk_hints = crate::rules::DocHints::from_text(&text);
     if text.contains("private_key_id") && contains_gcp_sa_markers(&text) {
-        hints.has_gcp_sa = true;
+        chunk_hints.has_gcp_sa = true;
     }
-    for m in engine.scan_text_with_hints(&text, Some(path), hints) {
-        hits.push(FileHit {
-            file: path.to_path_buf(),
-            display_file: display_file.to_string(),
-            line: 1,
-            column: 1,
-            rule_id: m.rule_id,
-            rule_name: m.rule_name,
-            severity: m.severity,
-            category: m.category,
-            masked: m.masked,
-            fingerprint: m.fingerprint,
-            secret_key: m.secret_key,
-        });
+
+    // Scan line-by-line so Aho-Corasick prefiltering and JSON/percent decoding stay scoped to
+    // individual columns/lines instead of running PikeVM regexes across an entire 64 KiB batch.
+    // Coalesce multi-line PEM/PGP blocks so private keys spanning lines still match intact.
+    let lines: Vec<&str> = text.lines().collect();
+    let mut idx = 0usize;
+    let mut coalesced = String::new();
+    while idx < lines.len() {
+        let line = lines[idx];
+        let trimmed = line.trim();
+        if trimmed.len() < 8 {
+            idx += 1;
+            continue;
+        }
+        let slice_to_scan: &str = if is_multiline_pem_header(line.as_bytes()) {
+            coalesced.clear();
+            coalesced.push_str(line);
+            idx += 1;
+            while idx < lines.len() && coalesced.len() < 32 * 1024 {
+                coalesced.push('\n');
+                coalesced.push_str(lines[idx]);
+                let ended = lines[idx].contains("-----END ");
+                idx += 1;
+                if ended {
+                    break;
+                }
+            }
+            &coalesced
+        } else {
+            idx += 1;
+            line
+        };
+        for m in engine.scan_text_with_hints(slice_to_scan, Some(path), chunk_hints) {
+            hits.push(FileHit {
+                file: path.to_path_buf(),
+                display_file: display_file.to_string(),
+                line: 1,
+                column: 1,
+                rule_id: m.rule_id,
+                rule_name: m.rule_name,
+                severity: m.severity,
+                category: m.category,
+                masked: m.masked,
+                fingerprint: m.fingerprint,
+                secret_key: m.secret_key,
+            });
+        }
     }
 }
 

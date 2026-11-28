@@ -997,11 +997,11 @@ const RULE_SPECS: &[RuleSpec] = &[
     RuleSpec {
         id: "newrelic-api-key",
         name: "New Relic API Key",
-        description: "New Relic user (`NRAK-*`), ingest (`NRII-*`), or browser (`NRJS-*`) API key.",
+        description: "New Relic user (`NRAK-*`) or ingest (`NRII-*`) API key.",
         severity: Severity::Critical,
         category: RuleCategory::Secret,
-        anchors: &["NRAK-", "NRII-", "NRJS-"],
-        pattern: r#"(?:^|[^A-Za-z0-9_\\]|\\+u00[0-3][0-9a-fA-F]|\\\\|\\[nrt"'])((?:NRAK|NRII)-[A-Z0-9]{27}|NRJS-[a-f0-9]{19})\b"#,
+        anchors: &["NRAK-", "NRII-"],
+        pattern: r#"(?:^|[^A-Za-z0-9_\\]|\\+u00[0-3][0-9a-fA-F]|\\\\|\\[nrt"'])((?:NRAK|NRII)-[A-Z0-9]{27})\b"#,
         secret_group: 1,
         min_entropy: 3.4,
     },
@@ -1591,6 +1591,7 @@ const NON_SECRET_TOKEN_KEYS: &[&str] = &[
     "PAGE_TOKEN",
     "PAGINATION_TOKEN",
     "CONTINUATION_TOKEN",
+    "CONFIRMATION_TOKEN",
     "SYNC_TOKEN",
     "CANCEL_TOKEN",
     "CSRF_TOKEN",
@@ -1625,6 +1626,7 @@ const NON_SECRET_KEY_SUBSTRINGS: &[&str] = &[
     "PUBLIC_KEY",
     "PUBLICKEY",
     "PUBKEY",
+    "PUBLISHABLE",
     "KEY_ID",
     "KEYID",
     "KEY_NAME",
@@ -2042,6 +2044,7 @@ impl RuleEngine {
 
         // Decode RFC 8259 inline JSON `\uXXXX` (including UTF-16 surrogates, double-escaped `\\uXXXX`
         // in `.jsonl` transcripts), Python/shell/C `\xXX`, `\t`, and `\/` escapes, mapping match offsets back to exact raw byte spans.
+        let mut ran_json_unescape = false;
         if allow_json_unescape
             && (text.contains("\\u")
                 || text.contains("\\U")
@@ -2051,6 +2054,7 @@ impl RuleEngine {
                 || text.contains("\\t"))
         {
             if let Some((unescaped, raw_starts, raw_ends)) = unescape_json_inline_with_spans(text) {
+                ran_json_unescape = true;
                 for mut um in self.scan_text_inner(
                     &unescaped,
                     path,
@@ -2077,7 +2081,13 @@ impl RuleEngine {
 
         // Decode RFC 3986 `%XX` URL percent-encoded characters (up to 2 passes for `%252D`),
         // mapping decoded match offsets back to exact raw byte spans for both `scan` and `clean`.
-        if allow_percent_decode && decode_depth < 2 && has_percent_hex_escape(text.as_bytes()) {
+        // Skip when `ran_json_unescape` already ran percent-decoding on the unescaped superset,
+        // and never re-enter JSON unescaping from inside percent-decoding (prevents 9x cross-branching).
+        if allow_percent_decode
+            && !ran_json_unescape
+            && decode_depth < 2
+            && has_percent_hex_escape(text.as_bytes())
+        {
             if let Some((pct_decoded, raw_starts, raw_ends)) =
                 decode_percent_inline_with_spans(text)
             {
@@ -2085,7 +2095,7 @@ impl RuleEngine {
                     &pct_decoded,
                     path,
                     decode_depth + 1,
-                    allow_json_unescape,
+                    false,
                     true,
                     eff_hints,
                 ) {
@@ -2510,6 +2520,16 @@ impl RuleEngine {
             }
 
             let candidate = &text[start..end];
+            // Skip Base64-encoded binary media/document payloads (PNG, JPEG, GIF, WebP, PDF, MP4)
+            if candidate.starts_with("iVBORw0KGgo")
+                || candidate.starts_with("/9j/")
+                || candidate.starts_with("R0lGOD")
+                || candidate.starts_with("UklGR")
+                || candidate.starts_with("JVBERi0")
+                || candidate.starts_with("AAAAIGZ0eXA")
+            {
+                continue;
+            }
             // UTF-16LE/BE Base64 of all-uppercase secrets (e.g. `AKIA...`) can contain only `[A-Z0-9+/=]`.
             let looks_utf16_or_padded_b64 = has_upper
                 && (has_non_hex_upper || pad_count > 0)
@@ -2572,6 +2592,17 @@ impl RuleEngine {
         path: Option<&std::path::Path>,
         decode_depth: u8,
     ) -> Option<RawMatch> {
+        // Large Base64 blobs (>512 chars, e.g. PEM/JSON configs or embedded binary payloads)
+        // are aligned at offset 0; avoid 16x4=64 full re-decodes on non-text binary blobs.
+        if b64_candidate.len() > 512 {
+            let has_std = b64_candidate.bytes().any(|b| b == b'+' || b == b'/');
+            let has_url = b64_candidate.bytes().any(|b| b == b'-' || b == b'_');
+            if has_std && has_url {
+                return None;
+            }
+            return self.try_decode_b64_slice(b64_candidate, has_url, path, decode_depth);
+        }
+
         let mut start_offsets = vec![0usize];
         // Also check right after `_` or `-` prefixes (e.g. `_tok_c2tfbGl2ZV8...` or `my_org_prefix_tok_c2tf...`)
         let prefix_scan_limit = b64_candidate.len().min(96);
@@ -2617,6 +2648,33 @@ impl RuleEngine {
         path: Option<&std::path::Path>,
         decode_depth: u8,
     ) -> Option<RawMatch> {
+        // Fast reject large non-text, non-compressed Base64 blobs by peeking the first 64 chars (48 bytes)
+        if slice.len() > 256 {
+            let probe_slice = &slice[..64];
+            let probe = if url_safe {
+                base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .decode(probe_slice)
+                    .ok()?
+            } else {
+                base64::engine::general_purpose::STANDARD_NO_PAD
+                    .decode(probe_slice)
+                    .ok()?
+            };
+            let is_compressed = probe.starts_with(&[0x1f, 0x8b, 0x08])
+                || (probe.len() >= 2
+                    && probe[0] == 0x78
+                    && matches!(probe[1], 0x01 | 0x5e | 0x9c | 0xda));
+            if !is_compressed {
+                let printable = probe
+                    .iter()
+                    .filter(|&&b| b.is_ascii_graphic() || b.is_ascii_whitespace())
+                    .count();
+                if printable * 10 < probe.len() * 6 && decode_utf16_if_printable(&probe).is_none() {
+                    return None;
+                }
+            }
+        }
+
         let trimmed = slice.trim_end_matches('=');
         let candidate_for_no_pad = if trimmed.len() % 4 == 1 {
             &trimmed[..trimmed.len() - 1]
@@ -3776,7 +3834,15 @@ fn infer_preceding_key_name(text: &str, match_start: usize) -> Option<String> {
     {
         ident_start -= 1;
     }
-    let ident = &prefix[ident_start..];
+    let mut ident = &prefix[ident_start..];
+    if ident_start > 0
+        && bytes[ident_start - 1] == b'\\'
+        && ident.len() > 2
+        && matches!(ident.as_bytes()[0], b'n' | b'r' | b't')
+        && ident.as_bytes()[1].is_ascii_uppercase()
+    {
+        ident = &ident[1..];
+    }
     if ident.len() < 2 || ident.len() > 96 || !ident.as_bytes()[0].is_ascii_alphabetic() {
         return None;
     }
@@ -3864,6 +3930,16 @@ fn passes_post_filter(
     match rule.id.as_str() {
         "aws-access-key" => {
             if val.ends_with("EXAMPLE") || val == "AKIAIOSFODNN7EXAMPLE" {
+                return false;
+            }
+            // AWS SigV4 presigned URLs embed the public access key ID in `X-Amz-Credential=...`
+            // without exposing the secret signing key.
+            let mut pfx_start = match_start.saturating_sub(32);
+            while pfx_start < match_start && !full_text.is_char_boundary(pfx_start) {
+                pfx_start += 1;
+            }
+            let pfx_lower = full_text[pfx_start..match_start].to_ascii_lowercase();
+            if pfx_lower.contains("x-amz-credential") {
                 return false;
             }
         }
@@ -4061,8 +4137,16 @@ fn passes_post_filter(
             // secrets that start with `/`.
             if lower_val.starts_with("http://")
                 || lower_val.starts_with("https://")
+                || lower_val.starts_with("pk_")
+                || lower_val.starts_with("x-amz-")
+                || lower_val.starts_with("x-api-")
+                || lower_val.starts_with("x-auth-")
+                || lower_val.starts_with("x-request-")
+                || lower_val.starts_with("x-correlation-")
+                || lower_val.starts_with("x-forwarded-")
                 || val.contains("://")
                 || val.starts_with('$')
+                || val.starts_with('?')
                 || val.contains("${")
                 || val.contains("$(")
                 || val.contains("{{")
@@ -4076,6 +4160,20 @@ fn passes_post_filter(
             {
                 return false;
             }
+            // Reject Bash parameter expansion (`${VAR:?message}` / `${VAR:-default}` / `${VAR:+alt}`)
+            if let Some(before_full) = full_text.get(..match_start) {
+                let tail_start = before_full.len().saturating_sub(80);
+                let mut safe_tail = tail_start;
+                while safe_tail < before_full.len() && !before_full.is_char_boundary(safe_tail) {
+                    safe_tail += 1;
+                }
+                let tail = &before_full[safe_tail..];
+                if let Some(open_pos) = tail.rfind("${") {
+                    if !tail[open_pos..].contains('}') {
+                        return false;
+                    }
+                }
+            }
             // Reject function calls, array indexing, or generic type annotations (`token = getSecret(...)`, `secret: Box<...>`)
             if let Some(&next_b) = full_text.as_bytes().get(match_end) {
                 if matches!(next_b, b'(' | b'[' | b'<') {
@@ -4087,11 +4185,12 @@ fn passes_post_filter(
                 && matches!(full_text.as_bytes()[match_start - 1], b'"' | b'\''))
                 || prefix_before_val.ends_with("u0022")
                 || prefix_before_val.ends_with("u0027");
-            // Reject unquoted code member chains (`process.env.SECRET_KEY`, `self.config.api_key`)
+            // Reject unquoted code member chains (`process.env.SECRET_KEY`, `process.env.API_KEY!`, `self.config.api_key`)
             // and unquoted pure-alphabetic type names (`token: AuthenticationTokenService`)
             if !is_val_quoted {
-                if val.contains('.')
-                    && val.split('.').all(|seg| {
+                let chain_cand = val.strip_suffix('!').unwrap_or(val);
+                if chain_cand.contains('.')
+                    && chain_cand.split('.').all(|seg| {
                         !seg.is_empty()
                             && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
                     })
@@ -4249,6 +4348,14 @@ fn passes_post_filter(
                 let Some((creds, host_rest)) = after_scheme.split_once('@') else {
                     return false;
                 };
+                // Reject shell/template variable hosts (`$DB_HOST`, `${HOST}`, `<host>`)
+                if host_rest.starts_with('$')
+                    || host_rest.starts_with("${")
+                    || host_rest.starts_with('<')
+                    || host_rest.starts_with("{{")
+                {
+                    return false;
+                }
                 // For http/https Basic Auth URLs, require a real domain/IP host after `@`
                 if (scheme == "http" || scheme == "https") && !host_rest.contains('.') {
                     return false;
@@ -4258,6 +4365,9 @@ fn passes_post_filter(
                     // whereas HTTP Basic Auth requires a non-empty username.
                     if (rule.id == "http-basic-auth-url" && user.is_empty())
                         || pass.is_empty()
+                        || pass.starts_with('$')
+                        || pass.contains("${")
+                        || pass.contains("{{")
                         || is_likely_placeholder(pass)
                         || matches!(
                             pass,
@@ -4726,7 +4836,7 @@ fn public_vendor_prefix(rule_id: &str, raw: &str) -> Option<&'static str> {
             "doppler-api-token",
             &["dp.st.", "dp.pt.", "dp.ct.", "dp.sa.", "dp.scim."],
         ),
-        ("newrelic-api-key", &["NRAK-", "NRJS-"]),
+        ("newrelic-api-key", &["NRAK-", "NRII-"]),
         ("buildkite-agent-token", &["bkua_", "bkagent_"]),
         ("atlassian-api-token", &["ATATT3", "ATCTT3"]),
         ("openrouter-api-key", &["sk-or-v1-"]),

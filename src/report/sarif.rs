@@ -309,16 +309,6 @@ pub fn render_rules_json(engine: &RuleEngine) -> String {
     .expect("valid rules JSON")
 }
 
-fn extract_git_commit_sha(display_file: &str) -> Option<&str> {
-    let rest = display_file.strip_prefix("git:")?;
-    let (sha, _rel) = rest.split_once(':')?;
-    if !sha.is_empty() && sha != "staged" {
-        Some(sha)
-    } else {
-        None
-    }
-}
-
 /// Renders a SARIF 2.1.0 document compatible with GitHub Code Scanning (`upload-sarif`).
 pub fn render_scan_sarif(report: &FullScanReport) -> String {
     let engine = RuleEngine::all_rules();
@@ -369,24 +359,12 @@ pub fn render_scan_sarif_with_rules(report: &FullScanReport, engine: &RuleEngine
     {
         referenced_rules.insert(f.rule_id.clone());
 
-        let loc_quads: Vec<(&str, &Path, usize, usize)> = if f.locations.is_empty() {
-            vec![(
-                f.first_file.as_str(),
-                &f.first_path,
-                f.first_line.max(1),
-                f.first_column.max(1),
-            )]
+        let loc_triples: Vec<(&Path, usize, usize)> = if f.locations.is_empty() {
+            vec![(&f.first_path, f.first_line.max(1), f.first_column.max(1))]
         } else {
             f.locations
                 .iter()
-                .map(|loc| {
-                    (
-                        loc.file.as_str(),
-                        loc.path.as_path(),
-                        loc.line.max(1),
-                        loc.column.max(1),
-                    )
-                })
+                .map(|loc| (loc.path.as_path(), loc.line.max(1), loc.column.max(1)))
                 .collect()
         };
 
@@ -400,7 +378,7 @@ pub fn render_scan_sarif_with_rules(report: &FullScanReport, engine: &RuleEngine
             None => "",
         };
 
-        for (disp_str, loc_path, loc_line, loc_col) in loc_quads {
+        for (loc_path, loc_line, loc_col) in loc_triples {
             let (loc_val, uri_str) = sarif_location(
                 loc_path,
                 loc_line,
@@ -409,18 +387,10 @@ pub fn render_scan_sarif_with_rules(report: &FullScanReport, engine: &RuleEngine
                 cwd_canon.as_deref(),
                 &extra_roots,
             );
-            let commit_sha = extract_git_commit_sha(disp_str);
-            let msg_text = if let Some(sha) = commit_sha {
-                format!(
-                    "{} ({}){} detected in git commit {} ({})",
-                    title_with_key, f.masked, verify_suffix, sha, uri_str
-                )
-            } else {
-                format!(
-                    "{} ({}){} detected in local file or agent session transcript",
-                    title_with_key, f.masked, verify_suffix
-                )
-            };
+            let msg_text = format!(
+                "{} ({}){} detected in local file or agent session transcript",
+                title_with_key, f.masked, verify_suffix
+            );
             let mut res_obj = json!({
                 "ruleId": f.rule_id,
                 "level": f.severity.sarif_level(),
@@ -432,11 +402,7 @@ pub fn render_scan_sarif_with_rules(report: &FullScanReport, engine: &RuleEngine
             // Privacy boundary: omit unsalted value hashes (`partialFingerprints`) on low-entropy
             // context/PII findings (`pii-email`, `internal-hostname`) unless a fingerprint salt is active.
             if !is_pii || has_salt {
-                let loc_fp_seed = if let Some(sha) = commit_sha {
-                    format!("{}:{sha}:{uri_str}:{loc_line}:{loc_col}", f.fingerprint)
-                } else {
-                    format!("{}:{uri_str}:{loc_line}:{loc_col}", f.fingerprint)
-                };
+                let loc_fp_seed = format!("{}:{uri_str}:{loc_line}:{loc_col}", f.fingerprint);
                 let loc_fp = fingerprint_match(&f.rule_id, &loc_fp_seed);
                 if let Some(map) = res_obj.as_object_mut() {
                     map.insert(
@@ -448,15 +414,8 @@ pub fn render_scan_sarif_with_rules(report: &FullScanReport, engine: &RuleEngine
                     );
                 }
             }
-            if commit_sha.is_some()
-                || f.secret_key.is_some()
-                || f.verified.is_some()
-                || f.verification_detail.is_some()
-            {
+            if f.secret_key.is_some() || f.verified.is_some() || f.verification_detail.is_some() {
                 let mut props = serde_json::Map::new();
-                if let Some(sha) = commit_sha {
-                    props.insert("commitSha".to_string(), json!(sha));
-                }
                 if let Some(ref key) = f.secret_key {
                     props.insert("secretKey".to_string(), json!(key));
                 }
@@ -490,13 +449,8 @@ pub fn render_scan_sarif_with_rules(report: &FullScanReport, engine: &RuleEngine
             cwd_canon.as_deref(),
             &extra_roots,
         );
-        let commit_sha = extract_git_commit_sha(&m.config_file);
-        let msg_text = if let Some(sha) = commit_sha {
-            format!("{prefix} {} (git commit {sha})", m.message)
-        } else {
-            format!("{prefix} {}", m.message)
-        };
-        let mut res_obj = json!({
+        let msg_text = format!("{prefix} {}", m.message);
+        let res_obj = json!({
             "ruleId": m.rule_id,
             "level": m.severity.sarif_level(),
             "message": {
@@ -507,11 +461,6 @@ pub fn render_scan_sarif_with_rules(report: &FullScanReport, engine: &RuleEngine
                 "leaktapFingerprint/v1": m.fingerprint
             }
         });
-        if let Some(sha) = commit_sha {
-            if let Some(map) = res_obj.as_object_mut() {
-                map.insert("properties".to_string(), json!({ "commitSha": sha }));
-            }
-        }
         results.push(res_obj);
     }
 

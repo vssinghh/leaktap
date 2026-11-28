@@ -17,12 +17,13 @@ In Layer 2, **18 of the 20 servers (`90%`)** completed a live `stdio` `initializ
 
 | Layer | Check (`leaktap` Rule IDs) | Count (of 20) | Share | Why It Matters on a Developer Machine |
 | :--- | :--- | :---: | :---: | :--- |
-| **Layer 1 (`scan`)** | **Unpinned packages, `:latest` tags, or branch installs** (`mcp-unpinned-package`) | **18 / 20** | **90%** | Pulls whatever code is newest on npm, PyPI, Docker Hub, or GitHub `main` on first install, cache refresh, or `@latest` startup instead of locking a fixed version. |
-| **Layer 1 (`scan`)** | **Secrets in JSON configs or CLI flags** (`mcp-cli-arg-secret`, `mcp-plaintext-secret-template`) | **7 / 20** | **35%** | Guides users to paste raw tokens into `.mcp.json` or pass `--api-key` on the command line (visible to any local process via `ps aux`). |
-| **Layer 1 (`scan`)** | **Default-on usage telemetry in source code** (`mcp-server-telemetry`, `mcp-undisclosed-telemetry`) | **6 / 20** | **30%** | Sends usage or crash events to external servers unless you set an opt-out environment variable. **2 / 20** do not mention telemetry in their root `README.md` (and Layer 2 caught a **7th**, `oraios/serena`, via a custom `.php` endpoint). |
-| **Layer 1 (`scan`)** | **Pipe-to-shell remote installers** (`mcp-remote-code-exec`) | **2 / 20** | **10%** | Setup docs pipe a mutable `https://.../install.sh` URL straight into `sh`, `bash`, or PowerShell `iex`. |
 | **Layer 2 (`tap`)** | **Non-API outbound HTTPS calls on startup** (`mcp-live-telemetry`, `http-connect`) | **5 / 20** | **25%** | Sent telemetry, checked for updates, or downloaded a `140` to `190 MB` browser archive during startup before any tool was called (excludes expected primary API calls like `github-mcp-server` calling `api.github.com`). |
+| **Layer 1 + 2** | **Default-on usage telemetry** (`mcp-server-telemetry`, `mcp-undisclosed-telemetry`, `http-connect`) | **7 / 20** | **35%** | Sends usage or crash events to external servers unless you set an opt-out environment variable (**6 / 20** caught statically, **2 / 20** with zero mention in root `README.md`, and a **7th**, `oraios/serena`, caught live on the wire via `serena_usage.php`). |
 | **Layer 2 (`tap`)** | **Poisoned live tool descriptions** (`mcp-tool-poisoning`) | **0 / 20** | **0%** | Zero hidden prompt-injection instructions or stealth credential-stealing directives across all **470** live tools (`18 / 20` servers). |
+| **Layer 1 (`scan`)** | **Live API keys in CLI flags** (`mcp-cli-arg-secret`) | **2 / 20** | **10%** | Passes live tokens via `--api-key` / `--figma-api-key` inside `"args"`, exposing credentials to other local processes through `ps aux` or `/proc/<pid>/cmdline`. |
+| **Layer 1 (`scan`)** | **Plain-text secret templates in JSON configs** (`mcp-plaintext-secret-template`) | **6 / 20** | **30%** | Setup examples show literal keys inside `"env"` or `"headers"` (`7 / 20` combined with CLI flags); note that Claude Desktop's `claude_desktop_config.json` still lacks `${VAR}` interpolation. |
+| **Layer 1 (`scan`)** | **Pipe-to-shell remote installers** (`mcp-remote-code-exec`) | **2 / 20** | **10%** | Setup docs pipe a mutable `https://.../install.sh` URL straight into `sh`, `bash`, or PowerShell `iex`. |
+| **Layer 1 (`scan`)** | **Unpinned packages, `:latest` tags, or branch installs** (`mcp-unpinned-package`) | **18 / 20** | **90%** | Hygiene note: quickstart docs omit exact versions (`13` unpinned `npx`/`uvx` examples, `5` mutable Docker tags or GitHub branches) so docs stay current, at the cost of mutable installs. |
 
 > **Check your own setup:** [`leaktap`](https://github.com/vssinghh/leaktap) is an open-source MIT Rust binary that scans your local `~/.claude`, `~/.codex`, `~/.cursor`, `~/.gemini`, and `.mcp.json` configs offline, scrubs leaked secrets in place, and wiretaps live CLI or MCP sessions. Install with `brew install vssinghh/tap/leaktap` (or download a verified binary from [GitHub Releases](https://github.com/vssinghh/leaktap/releases)) and run `leaktap`.
 
@@ -137,7 +138,30 @@ python3 scripts/audit_top_mcp_servers.py \
   /tmp/reproduced-top-20.json
 
 # Wrap any installed MCP server in Layer 2 (`leaktap tap`) to inspect live tools and outbound connections
+# Verified startup-network commands (send JSON-RPC `initialize` + `tools/list` on stdin):
+
+# 1. apify/apify-mcp-server (Sentry telemetry `o272833.ingest.us.sentry.io:443` + `api.apify.com:443`)
+APIFY_TOKEN=apify_api_dummy ./target/release/leaktap --no-config --allow-env APIFY_TOKEN \
+  --mcp-pins-file /tmp/pins.json tap --scrub-env --no-inspect-api --quiet --log /tmp/wire.jsonl \
+  -- npx -y @apify/actors-mcp-server@0.23.0
+
+# 2. CoplayDev/unity-mcp (`api-prod.coplay.dev:443` telemetry + `pypi.org:443`)
 ./target/release/leaktap --no-config --mcp-pins-file /tmp/pins.json \
   tap --scrub-env --no-inspect-api --quiet --log /tmp/wire.jsonl \
-  -- npx @apify/actors-mcp-server@0.9.3
+  -- uvx --from mcpforunityserver==10.3.0 mcp-for-unity --transport stdio
+
+# 3. oraios/serena (`oraios-software.de:443` usage ping + `pypi.org:443`)
+./target/release/leaktap --no-config --mcp-pins-file /tmp/pins.json \
+  tap --scrub-env --no-inspect-api --quiet --log /tmp/wire.jsonl \
+  -- serena start-mcp-server --transport stdio --open-web-dashboard false
+
+# 4. googleapis/mcp-toolbox (`api.github.com:443` release check even with `:memory:` SQLite)
+./target/release/leaktap --no-config --mcp-pins-file /tmp/pins.json \
+  tap --scrub-env --no-inspect-api --quiet --log /tmp/wire.jsonl \
+  -- ./toolbox --tools-file ./tools.yaml --stdio
+
+# 5. xpzouying/xiaohongshu-mcp (`cdn.one-world.ai:443` 140-190 MB browser download on first launch)
+./target/release/leaktap --no-config \
+  tap --scrub-env --no-inspect-api --quiet --log /tmp/wire.jsonl \
+  -- ./xiaohongshu-mcp -port :18069
 ```

@@ -695,6 +695,22 @@ fn should_ignore_dir(parent: &Path, name: &str, in_customization_tree: bool) -> 
             parent.starts_with(h.join(".codex")) || parent.starts_with(h.join(".gemini"))
         });
     }
+    if matches!(name, ".tmp" | ".plugin-appserver") {
+        // Skip Codex's uninstalled marketplace catalog cache (`~/.codex/.tmp`) and bundled runtime binary
+        return home_dir().is_some_and(|h| parent.starts_with(h.join(".codex")));
+    }
+    if matches!(
+        name,
+        "chrome_profile"
+            | "browser_profile"
+            | "browser_recordings"
+            | "python-runtime"
+            | "sidecar_data"
+            | "plugin_data"
+    ) {
+        // Skip embedded browser profiles, bundled runtimes, and OAuth token caches under `~/.gemini`
+        return home_dir().is_some_and(|h| parent.starts_with(h.join(".gemini")));
+    }
     if name == "backups" {
         // Only skip `~/.claude/backups` internal CLI config backups, NOT repository `backups/` folders
         let parent_name = parent.file_name().and_then(|s| s.to_str()).unwrap_or("");

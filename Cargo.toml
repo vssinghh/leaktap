@@ -6,7 +6,6 @@ rust-version = "1.88"
 description = "Offline secret, MCP & plugin auditor, terminal UI, and cooperative user-space DLP wrapper for AI coding CLIs."
 license = "MIT"
 repository = "https://github.com/vssinghh/leaktap"
-homepage = "https://github.com/vssinghh/leaktap"
 keywords = ["security", "ai-agents", "mcp", "claude-code", "antigravity"]
 categories = ["command-line-utilities", "development-tools"]
 

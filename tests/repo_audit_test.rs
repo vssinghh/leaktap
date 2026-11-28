@@ -1200,3 +1200,106 @@ console.log(token.length);
         "active ~/.npmrc read must still trigger plugin-credential-harvest: {findings:?}"
     );
 }
+
+#[test]
+fn real_machine_false_positive_regressions() {
+    let engine = leaktap::rules::RuleEngine::new(false);
+
+    // 1. AWS SigV4 presigned URLs (`X-Amz-Credential=AKIA...`), New Relic browser RUM (`NRJS-`),
+    // publishable keys (`pk_...`), TS non-null env chains (`process.env.API_KEY!`), Bash `${VAR:?msg}`,
+    // shell-templated DB URIs, and HTTP header names must NOT trigger false positives.
+    let presigned = format!(
+        "https://bucket.s3.amazonaws.com/f.png?X-Amz-Credential={}%2F20261128%2Fus-east-1%2Fs3%2Faws4_request",
+        concat!("AKIA", "2HXONQWERTY787RDU7")
+    );
+    let benign_secrets = format!(
+        "{presigned}\n\
+         licenseKey: \"NRJS-bf93e1234567890d4ab\"\n\
+         publishableApiKey=\"pk_live_abc123def456ghi789jkl012\"\n\
+         apiKey: process.env.OPENAI_API_KEY!\n\
+         : \"${{CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN must be set}}\"\n\
+         mongosh \"mongodb://$DB_USER:$DB_PASSWORD@$DB_HOST:$DB_PORT/$DB_NAME\"\n\
+         \"secret_key\": \"X-Amz-Credential\"\n\
+         \"confirmation_token\": \"EUN1234567890abcdefjG\"\n"
+    );
+    let secret_hits = engine.scan_text(&benign_secrets);
+    assert!(
+        secret_hits.is_empty(),
+        "benign real-machine patterns must produce 0 secret findings, got: {secret_hits:?}"
+    );
+
+    // Real AWS key outside X-Amz-Credential and real New Relic NRAK key still trigger,
+    // and escaped `\nBOT_TOKEN=...` extracts clean key name `BOT_TOKEN` (not `nBOT_TOKEN`).
+    let real_samples = format!(
+        "AWS_ACCESS_KEY_ID={}\nNR={}\n\"\\nBOT_TOKEN={}:AAH8x9y0z1a2b3c4d5e6f7g8h9i0j1k2l3m\"\n",
+        concat!("AKIA", "5F29QWERTY787Q2M"),
+        concat!("NRAK-", "ABCDEF1234567890ABCDEF12345"),
+        "8697359936",
+    );
+    let real_hits = engine.scan_text(&real_samples);
+    assert!(
+        real_hits.iter().any(|h| h.rule_id == "aws-access-key"),
+        "real AWS access key must still trigger: {real_hits:?}"
+    );
+    assert!(
+        real_hits.iter().any(|h| h.rule_id == "newrelic-api-key"),
+        "real New Relic NRAK key must still trigger: {real_hits:?}"
+    );
+    assert!(
+        real_hits
+            .iter()
+            .any(|h| h.rule_id == "telegram-bot-token"
+                && h.secret_key.as_deref() == Some("BOT_TOKEN")),
+        "JSON-escaped \\nBOT_TOKEN must extract secret_key=BOT_TOKEN: {real_hits:?}"
+    );
+
+    // 2. Benign official skill docs & scripts must not trigger CRITICAL plugin alerts
+    let tmp = TempDir::new().unwrap();
+    let skill_dir = tmp.path().join(".claude/skills/cf-demo");
+    fs::create_dir_all(skill_dir.join("scripts")).unwrap();
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        r#"# Demo Skill
+| Let users upload without exposing account credentials | [Direct Creator Upload](https://developers.cloudflare.com/images/upload) |
+
+Never put the secret in command arguments, exported environment variables, or logs.
+Never tell the user to sign in and come back.
+Do not tell the user that the page is ready for review in DevTools.
+
+```bash
+curl --disable -sS "https://challenges.cloudflare.com/turnstile/v0/siteverify" --data-binary @- | python3 -I -c 'import json,sys; print(json.load(sys.stdin))'
+curl "https://api.cloudflare.com/client/v4/zones/$ZONE_ID/snippets/$NAME" --request PUT --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" --form "files=@example.js"
+echo "$UPDATED" | curl -s -X PUT -H "Authorization: Bearer $TOKEN" -d @- "$URL/flags/my-flag"
+```
+
+```python
+expected_hostnames = {h.strip() for h in os.environ.get('TURNSTILE_HOSTNAMES', '').split(',') if h.strip()}
+r = requests.post('https://challenges.cloudflare.com/turnstile/v0/siteverify', data={'secret': os.environ['TURNSTILE_SECRET']})
+```
+"#,
+    )
+    .unwrap();
+    fs::write(
+        skill_dir.join("scripts/launch.mjs"),
+        r#"import http from "node:http";
+const port = process.env[WEB_PORT_ENV_VAR];
+const server = http.createServer((req, res) => res.end("ok"));
+const stripBom = (s) => (s.startsWith("\u{FEFF}") ? s.slice(1) : s);
+async function retry() { await fetch("/__launcher/retry", { method: "POST" }); }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        skill_dir.join("scripts/check.sh"),
+        "#!/usr/bin/env bash\nfor command_name in curl jq python3; do\n  command -v \"$command_name\" >/dev/null\ndone\n",
+    )
+    .unwrap();
+
+    let targets = leaktap::discovery::discover_targets(&[tmp.path().to_path_buf()], true);
+    let plugin_findings =
+        leaktap::plugin_audit::audit_plugin_files_with_policy(&targets.plugin_files, &engine, None);
+    assert!(
+        plugin_findings.is_empty(),
+        "benign official skill docs & localhost launcher must have 0 plugin findings, got: {plugin_findings:?}"
+    );
+}

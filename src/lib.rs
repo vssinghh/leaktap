@@ -3,7 +3,6 @@ pub mod cleaner;
 pub mod cli;
 pub mod config;
 pub mod discovery;
-pub mod git_scan;
 pub mod header_audit;
 pub mod mcp_audit;
 pub mod mcp_inspect;
@@ -24,7 +23,6 @@ use crate::cli::{
 };
 use crate::config::{is_ci_environment, PolicyConfig};
 use crate::discovery::{discover_clean_targets_with_policy, discover_targets_with_all_and_policy};
-use crate::git_scan::run_git_scan;
 use crate::mcp_audit::audit_mcp_configs_with_policy;
 use crate::mcp_inspect::inspect_live_mcp_configs_with_options;
 use crate::plugin_audit::audit_plugin_files_with_policy;
@@ -34,13 +32,16 @@ use crate::report::sarif::{render_rules_json, render_scan_sarif_with_rules};
 use crate::report::terminal::{render_clean_terminal, render_rules_terminal, render_scan_terminal};
 use crate::report::FullScanReport;
 use crate::rules::{RuleEngine, Severity};
-use crate::scanner::scan_transcripts;
+use crate::scanner::scan_transcripts_with_progress;
 use crate::tap::run_tap;
 use crate::tui::run_ui;
 use crate::verify::verify_secret_findings;
 use std::collections::HashSet;
+use std::io::{IsTerminal, Write as _};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub fn execute(cli: Cli) -> i32 {
     let global_config = cli.config;
@@ -340,7 +341,84 @@ pub fn run_scan_report(args: &ScanArgs) -> FullScanReport {
     run_scan_report_with_policy(args, &policy)
 }
 
+struct ScanProgressSpinner {
+    done: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ScanProgressSpinner {
+    fn start(enabled: bool, scanned: Arc<AtomicUsize>, total: usize, phase: &'static str) -> Self {
+        if !enabled {
+            return Self {
+                done: Arc::new(AtomicBool::new(true)),
+                handle: None,
+            };
+        }
+        let done = Arc::new(AtomicBool::new(false));
+        let done_clone = Arc::clone(&done);
+        let handle = std::thread::spawn(move || {
+            const FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+            // Avoid flicker on fast (<250ms) scans
+            for _ in 0..5 {
+                if done_clone.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let mut tick = 0usize;
+            let mut printed = false;
+            while !done_clone.load(Ordering::Relaxed) {
+                let cur = scanned.load(Ordering::Relaxed).min(total);
+                let frame = FRAMES[tick % FRAMES.len()];
+                tick = tick.wrapping_add(1);
+                let mut err = std::io::stderr();
+                if total > 0 {
+                    let _ = write!(err, "\r\x1b[2K{frame} {phase} ({cur}/{total} files)...");
+                } else {
+                    let _ = write!(err, "\r\x1b[2K{frame} {phase}...");
+                }
+                let _ = err.flush();
+                printed = true;
+                std::thread::sleep(Duration::from_millis(90));
+            }
+            if printed {
+                let mut err = std::io::stderr();
+                let _ = write!(err, "\r\x1b[2K");
+                let _ = err.flush();
+            }
+        });
+        Self {
+            done,
+            handle: Some(handle),
+        }
+    }
+
+    fn finish(mut self) {
+        self.done.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+impl Drop for ScanProgressSpinner {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
 pub fn run_scan_report_with_policy(args: &ScanArgs, policy: &PolicyConfig) -> FullScanReport {
+    run_scan_report_internal(args, policy, false)
+}
+
+fn run_scan_report_internal(
+    args: &ScanArgs,
+    policy: &PolicyConfig,
+    show_progress: bool,
+) -> FullScanReport {
     if let Some(ref pins) = args.mcp_pins_file {
         crate::mcp_inspect::set_configured_mcp_pins_path(Some(pins.clone()));
     }
@@ -352,37 +430,36 @@ pub fn run_scan_report_with_policy(args: &ScanArgs, policy: &PolicyConfig) -> Fu
     engine.set_honor_inline_ignore(honor_inline);
     let active_checks = args.verify || (args.inspect_mcp && !args.no_mcp);
 
-    if args.staged || args.git_history {
-        let mut git_out = run_git_scan(
-            &eff_paths,
-            args.staged,
-            args.git_history,
-            args.max_commits,
-            !args.no_mcp,
-            &engine,
-            Some(policy),
-        );
-        if args.verify {
-            verify_secret_findings(&mut git_out.transcripts.secret_findings, &engine);
-        }
-
-        return FullScanReport {
-            roots: git_out.roots,
-            scan_paths: eff_paths,
-            mcp_files_scanned: git_out.mcp_files_scanned,
-            mcp_bytes_scanned: git_out.mcp_bytes_scanned,
-            active_checks,
-            duration: started.elapsed(),
-            transcripts: git_out.transcripts,
-            mcp_findings: git_out.mcp_findings,
-        };
-    }
-
+    let disc_spinner = ScanProgressSpinner::start(
+        show_progress,
+        Arc::new(AtomicUsize::new(0)),
+        0,
+        "Discovering AI logs & MCP configs",
+    );
     let targets =
         discover_targets_with_all_and_policy(&eff_paths, args.all, !args.no_mcp, Some(policy));
-    let mut transcripts = scan_transcripts(&targets.transcript_files, &engine);
+    disc_spinner.finish();
+
+    let scan_counter = Arc::new(AtomicUsize::new(0));
+    let scan_spinner = ScanProgressSpinner::start(
+        show_progress,
+        Arc::clone(&scan_counter),
+        targets.transcript_files.len(),
+        "Scanning transcripts & SQLite stores",
+    );
+    let mut transcripts =
+        scan_transcripts_with_progress(&targets.transcript_files, &engine, Some(&scan_counter));
+    scan_spinner.finish();
+
     if args.verify {
+        let ver_spinner = ScanProgressSpinner::start(
+            show_progress,
+            Arc::new(AtomicUsize::new(0)),
+            0,
+            "Verifying detected keys",
+        );
         verify_secret_findings(&mut transcripts.secret_findings, &engine);
+        ver_spinner.finish();
     }
 
     let (mut mcp_findings, mcp_files_scanned, mcp_bytes_scanned) = if args.no_mcp {
@@ -500,7 +577,8 @@ pub fn execute_scan(args: &ScanArgs) -> i32 {
         }
     };
     warn_ignored_untrusted_configs(&policy);
-    let report = run_scan_report_with_policy(args, &policy);
+    let show_progress = args.format == OutputFormat::Terminal && std::io::stderr().is_terminal();
+    let report = run_scan_report_internal(args, &policy, show_progress);
 
     match args.format {
         OutputFormat::Terminal => {
