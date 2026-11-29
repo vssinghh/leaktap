@@ -1,6 +1,7 @@
 # leaktap
 
 [![CI](https://github.com/vssinghh/leaktap/actions/workflows/ci.yml/badge.svg)](https://github.com/vssinghh/leaktap/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/leaktap)](https://www.npmjs.com/package/leaktap)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 `leaktap` scans local AI coding CLI logs, SQLite databases, MCP configs, and installed plugins for leaked secrets and risky shell hooks. It can also scrub old logs in place and wrap live CLI sessions to inspect, block, or redact outgoing API requests.
@@ -12,7 +13,10 @@ Live session wrapping works with **Claude Code** (`claude`), **Codex CLI** (`cod
 > **2026 Top 20 MCP Audit ([full write-up & dataset](docs/mcp-top-20-audit.md)):** We audited and wiretapped the 20 most-starred standalone MCP servers on GitHub (`629,809` stars combined) with `leaktap`. **25% (`5 / 20`)** opened non-API outbound HTTPS connections on startup before any tool ran (telemetry, release checks, or a `140` to `190 MB` browser download), **35% (`7 / 20`)** ship default-on telemetry (**2** without mentioning it in their root `README.md`), **10% (`2 / 20`)** pass live API keys via CLI flags visible in `ps aux`, and **0 / 20** had poisoned live tool descriptions across `470` tools.
 
 ```bash
-# macOS / Linux quickstart (runs offline, 0 network requests)
+# Quickstart on macOS, Linux, or Windows (runs offline, 0 network requests)
+npx leaktap@0.4.3
+
+# Or install permanently with Homebrew on macOS / Linux
 brew install vssinghh/tap/leaktap && leaktap
 ```
 
@@ -20,7 +24,13 @@ brew install vssinghh/tap/leaktap && leaktap
 
 ## Install
 
-Install with Homebrew on macOS or Linux:
+Run directly with `npx` on macOS, Linux, or Windows (prebuilt native binaries published with npm provenance):
+
+```bash
+npx leaktap@0.4.3
+```
+
+Or install with Homebrew on macOS or Linux:
 
 ```bash
 brew install vssinghh/tap/leaktap

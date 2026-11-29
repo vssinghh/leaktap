@@ -25,7 +25,7 @@ In Layer 2, **18 of the 20 servers (`90%`)** completed a live `stdio` `initializ
 | **Layer 1 (`scan`)** | **Pipe-to-shell remote installers** (`mcp-remote-code-exec`) | **2 / 20** | **10%** | Setup docs pipe a mutable `https://.../install.sh` URL straight into `sh`, `bash`, or PowerShell `iex`. |
 | **Layer 1 (`scan`)** | **Unpinned packages, `:latest` tags, or branch installs** (`mcp-unpinned-package`) | **18 / 20** | **90%** | Hygiene note: quickstart docs omit exact versions (`13` unpinned `npx`/`uvx` examples, `5` mutable Docker tags or GitHub branches) so docs stay current, at the cost of mutable installs. |
 
-> **Check your own setup:** [`leaktap`](https://github.com/vssinghh/leaktap) is an open-source MIT Rust binary that scans your local `~/.claude`, `~/.codex`, `~/.cursor`, `~/.gemini`, and `.mcp.json` configs offline, scrubs leaked secrets in place, and wiretaps live CLI or MCP sessions. Install with `brew install vssinghh/tap/leaktap` (or download a verified binary from [GitHub Releases](https://github.com/vssinghh/leaktap/releases)) and run `leaktap`.
+> **Check your own setup:** [`leaktap`](https://github.com/vssinghh/leaktap) is an open-source MIT Rust binary that scans your local `~/.claude`, `~/.codex`, `~/.cursor`, `~/.gemini`, and `.mcp.json` configs offline, scrubs leaked secrets in place, and wiretaps live CLI or MCP sessions. Run `npx leaktap@0.4.3` on macOS, Linux, or Windows (or install with `brew install vssinghh/tap/leaktap`, or download a verified binary from [GitHub Releases](https://github.com/vssinghh/leaktap/releases)).
 
 ---
 
