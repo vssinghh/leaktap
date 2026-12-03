@@ -4,9 +4,9 @@
 [![npm](https://img.shields.io/npm/v/leaktap)](https://www.npmjs.com/package/leaktap)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Find and scrub leaked API keys in local AI coding logs, SQLite files, and MCP configs, or wrap live CLI and MCP sessions without root certificates.**
+**Stop AI coding agents from leaking your keys, on disk and on the wire.**
 
-Use Gitleaks or TruffleHog for git history. Use `leaktap` for everything git never sees: `~/.claude`, `~/.codex`, `~/.cursor`, `~/.gemini`, SQLite `-wal` databases, `.mcp.json` configs, installed hooks, and live agent traffic.
+Use Gitleaks or TruffleHog for git history. `leaktap` is a single MIT-licensed Rust binary (no daemon, no root certificates) that finds and scrubs leaked secrets in local transcripts and SQLite `-wal` databases (`~/.claude`, `~/.codex`, `Cursor state.vscdb`, `~/.continue`), and wraps live `claude`, `codex`, or MCP sessions to strip shell env secrets, block outgoing keys, pin MCP tool schemas, and log startup network calls.
 
 ```bash
 # Read-only local scan on macOS, Linux, or Windows (offline after install, 0 telemetry)
@@ -20,9 +20,10 @@ Single 6 to 8 MB Rust binary. 129 built-in rules (85 secret, 18 MCP, 14 plugin, 
 
 ![leaktap scanning, scrubbing, and verifying local Claude and MCP configs](docs/assets/demo.gif)
 
-### Top 20 MCP Server Audit
+### Empirical Security Audits
 
-I ran `leaktap` across the [20 most-starred standalone MCP servers on GitHub](docs/mcp-top-20-audit.md): 5 opened outbound HTTPS calls on startup before any tool ran, 7 ship telemetry on by default (2 with no mention in their root README), 2 pass API keys in CLI flags visible in `ps aux`, and 0 of 470 live tools had prompt injections.
+- [Where 10 Popular AI Coding Tools Store Your Pasted Secrets on Disk](docs/ai-coding-tools-disk-audit.md): 0 of 10 redact pasted secrets before writing to disk (Codex still carries a literal ``// TODO: check `text` for sensitive patterns``), 9 of 10 store plaintext history, and 8 of 9 plaintext tools keep transcripts or prompt history forever by default.
+- [Top 20 MCP Server Startup Audit](docs/mcp-top-20-audit.md): 5 of 20 opened outbound HTTPS calls on startup before any tool ran, 7 of 20 ship telemetry on by default (2 with no mention in their root README), 2 pass API keys in CLI flags visible in `ps aux`, and 0 of 470 live tools had prompt injections.
 
 ## Supported Tools & Modes
 
@@ -32,6 +33,16 @@ I ran `leaktap` across the [20 most-starred standalone MCP servers on GitHub](do
 | Safe log scrubber | `leaktap clean --apply` | Scrubs leaked keys in place across transcripts, `~/.claude.json` prompt history, and lock-checked SQLite/`-wal` files |
 | Live session wiretap | `leaktap --block-secrets claude` | Wraps `claude`, `codex`, `agy`, or any MCP server (`leaktap tap`) to strip shell env secrets, block or redact outgoing keys, and log `HTTP CONNECT` hosts without root certs |
 | Interactive TUI | `leaktap ui` | 4-tab terminal dashboard to filter findings and scrub individual secrets across logs |
+
+## How leaktap Compares
+
+| Tool | Local Transcript & SQLite `-wal` Scrubbing | Live Secret Blocking / Env Stripping | Live MCP Startup Wiretap & Schema Pinning | Runtime Footprint |
+| :- | :- | :- | :- | :- |
+| **`leaktap`** (MIT, Rust) | **Yes** (JSONL, JSON, `~/.claude.json`, lock-checked SQLite/`-wal` `VACUUM`) | **Yes** (zero-cert loopback wrapper, `--block-secrets`, `--scrub-env`) | **Yes** (`HTTP CONNECT` hosts + SHA-256 `tools/list` rug-pull pins) | Single 6 to 8 MB binary, no daemon |
+| **`Gitleaks` / `TruffleHog`** | Git repos only (misses `~/.claude`, `state.vscdb`, `.mcp.json`) | No | No | Single binary |
+| **`whatileaked`** (MIT, Node) | Scans transcripts and wipes text/JSONL, **skips Cursor `state.vscdb` and does not wipe SQLite DBs** | No (live redaction sold separately) | No | `npx` (Node 20+, Node 22.13+ for SQLite read) |
+| **`Medusa`** (AGPL, Python) | Scans and purges text/JSONL and shell history, **does not purge SQLite/Cursor DBs** | No (static scanner) | Static repo/MCP checks only | Python package (`pip`) |
+| **`Pipelock`** (Apache/ELv2, Go) | No (egress firewall only) | **Yes** (full proxy firewall, optional TLS MITM and sandbox) | **Yes** (bidirectional MCP proxy + signed receipts) | Proxy daemon / Docker / Helm |
 
 ## Other Install Options
 
