@@ -1,10 +1,10 @@
 # Auditing the Top 20 Open-Source MCP Servers with `leaktap`
 
-*Snapshot date: November 17, 2026 · Machine-readable dataset: [`docs/mcp-top-20-audit.json`](mcp-top-20-audit.json) · Reproduction script: [`scripts/audit_top_mcp_servers.py`](../scripts/audit_top_mcp_servers.py)*
+*Snapshot date: November 17, 2026 · Tool: [`vssinghh/leaktap`](https://github.com/vssinghh/leaktap) (`v0.4.3`, MIT Rust CLI) · Dataset: [`mcp-top-20-audit.json`](mcp-top-20-audit.json) · Repro script: [`audit_top_mcp_servers.py`](../scripts/audit_top_mcp_servers.py) · [Check your own machine](#check-your-own-machine-offline)*
 
 **MCP (Model Context Protocol)** is a standard way for AI coding tools like Claude Code, Codex CLI, Cursor, and Antigravity CLI to call external tools such as GitHub, browsers, Figma, and databases. Most MCP servers run as local child processes on your laptop (usually started with `npx`, `uvx`, or `docker run`) with access to your local files, shell environment variables, and internet connection.
 
-Every finding in this report comes directly from running `leaktap` (`v0.4.3`) in two layers across the **20 most-starred dedicated standalone MCP server repositories on GitHub** (`11,960` to `92,074` stars; **`629,809` combined stars**, excluding SDKs, curated lists, and general apps or platforms that merely expose an auxiliary MCP adapter):
+Every finding in this report comes directly from running [`leaktap`](https://github.com/vssinghh/leaktap) (`v0.4.3`) in two layers across the **20 most-starred dedicated standalone MCP server repositories on GitHub** (`11,960` to `92,074` stars; **`629,809` combined stars**, excluding SDKs, curated lists, and general apps or platforms that merely expose an auxiliary MCP adapter):
 
 1. **Layer 1: Static Repository & Config Scan (`leaktap scan <repo> --no-pii --format json`).** Scans each cloned repository offline for unpinned `npx`/`uvx`/`docker` commands, API keys placed in JSON config examples or CLI flags, pipe-to-shell install commands (`curl ... | sh`), auto-run workspace hooks, lifecycle scripts, and default-on telemetry code.
 2. **Layer 2: Live Wire & Socket Audit (`leaktap tap`).** Starts each server inside `leaktap tap`, runs a live MCP JSON-RPC handshake (`initialize` followed by `tools/list`, the standard startup messages an AI client sends over standard input/output to ask a server what tools it offers), computes a SHA-256 hash of every returned tool schema, checks live tool descriptions for hidden prompt-injection instructions, and logs every outbound network connection (`HTTP CONNECT` proxy tunnels and OS sockets) opened during startup before any tool is called.
@@ -25,7 +25,17 @@ In Layer 2, **18 of the 20 servers (`90%`)** completed a live `stdio` `initializ
 | **Layer 1 (`scan`)** | **Pipe-to-shell remote installers** (`mcp-remote-code-exec`) | **2 / 20** | **10%** | Setup docs pipe a mutable `https://.../install.sh` URL straight into `sh`, `bash`, or PowerShell `iex`. |
 | **Layer 1 (`scan`)** | **Unpinned packages, `:latest` tags, or branch installs** (`mcp-unpinned-package`) | **18 / 20** | **90%** | Hygiene note: quickstart docs omit exact versions (`13` unpinned `npx`/`uvx` examples, `5` mutable Docker tags or GitHub branches) so docs stay current, at the cost of mutable installs. |
 
-> **Check your own setup:** [`leaktap`](https://github.com/vssinghh/leaktap) is an open-source MIT Rust binary that scans your local `~/.claude`, `~/.codex`, `~/.cursor`, `~/.gemini`, and `.mcp.json` configs offline, scrubs leaked secrets in place, and wiretaps live CLI or MCP sessions. Run `npx leaktap@0.4.3` on macOS, Linux, or Windows (or install with `brew install vssinghh/tap/leaktap`, or download a verified binary from [GitHub Releases](https://github.com/vssinghh/leaktap/releases)).
+### Check Your Own Machine (Offline)
+
+[`leaktap`](https://github.com/vssinghh/leaktap) is a single MIT-licensed Rust binary (6 to 8 MB, read-only by default, zero telemetry). Run an offline check across your local `~/.claude`, `~/.codex`, `~/.cursor`, `~/.gemini`, SQLite files, and `.mcp.json` configs:
+
+```bash
+# macOS, Linux, or Windows (prebuilt binary with npm Sigstore provenance)
+npx leaktap@0.4.3
+
+# Or install with Homebrew (macOS / Linux)
+brew install vssinghh/tap/leaktap && leaktap
+```
 
 ---
 
@@ -124,7 +134,7 @@ The two servers that did not complete `tools/list` had straightforward runtime r
 
 ## Reproduce This Audit
 
-Every static finding and commit hash in [`docs/mcp-top-20-audit.json`](mcp-top-20-audit.json) can be reproduced locally with `leaktap`:
+Every static finding and commit hash in [`docs/mcp-top-20-audit.json`](mcp-top-20-audit.json) can be reproduced locally with `leaktap`. If you already installed `leaktap` via Homebrew or GitHub Releases, pass `--leaktap "$(which leaktap)"` instead of building from source.
 
 ```bash
 # Build leaktap
@@ -165,3 +175,21 @@ APIFY_TOKEN=apify_api_dummy ./target/release/leaktap --no-config --allow-env API
   tap --scrub-env --no-inspect-api --quiet --log /tmp/wire.jsonl \
   -- ./xiaohongshu-mcp -port :18069
 ```
+
+## Audit Your Own MCP Servers & Local Logs
+
+```bash
+# 1. Scan local AI chat logs, SQLite state, MCP configs, and plugins (read-only, offline)
+npx leaktap@0.4.3
+
+# 2. Preview local log redactions (dry run), then scrub in place if needed
+npx leaktap@0.4.3 clean
+npx leaktap@0.4.3 clean --apply
+
+# 3. Watch what any MCP server connects to on startup (no root certs required)
+npx leaktap@0.4.3 tap --scrub-env --log ~/.leaktap/mcp.jsonl -- npx @org/some-mcp@1.2.3
+```
+
+On macOS or Linux you can also install once with `brew install vssinghh/tap/leaktap` and run `leaktap` directly instead of `npx leaktap@0.4.3`.
+
+Full documentation, terminal UI, and source code: [github.com/vssinghh/leaktap](https://github.com/vssinghh/leaktap). If you run `leaktap tap` on another popular MCP server and find undocumented startup calls or CLI-flag keys, open an issue or PR on the repo so we can verify and add it to the dataset.
