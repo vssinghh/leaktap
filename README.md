@@ -18,7 +18,7 @@ brew install vssinghh/tap/leaktap && leaktap
 
 Single 6 to 8 MB Rust binary. 129 built-in rules (85 secret, 18 MCP, 14 plugin, 10 wiretap, 2 PII). Read-only by default, masks matched keys in output, and ships prebuilt binaries signed with npm Sigstore provenance and GitHub build attestations.
 
-![leaktap scanning, scrubbing, and verifying local Claude and MCP configs](docs/assets/demo.gif)
+![leaktap blocking an outgoing Stripe key in a wrapped session, logging MCP startup network calls, and scanning local Claude, Cursor, and MCP files](docs/assets/demo.gif)
 
 ### Empirical Security Audits
 

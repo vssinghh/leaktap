@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>leaktap | Stop AI coding agents from leaking your keys</title>
+  <meta name="description" content="Stop AI coding agents from leaking your keys, on disk and on the wire. Single Rust CLI for SQLite/JSONL scrubbing and zero-cert MCP wiretapping.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="leaktap: Stop AI coding agents from leaking your keys, on disk and on the wire">
+  <meta property="og:description" content="Single 6 to 8 MB MIT Rust CLI that finds and scrubs leaked secrets in local transcripts and SQLite WAL databases, and wraps live CLI and MCP sessions without root certificates.">
+  <meta property="og:image" content="https://vssinghh.github.io/leaktap/assets/social-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a href="#content" class="skip-link visually-hidden">Skip to content</a>
+
+  <header class="site-header">
+    <nav class="site-nav" aria-label="Primary">
+      <a class="site-brand" href="./" aria-current="page">leaktap</a>
+      <ul>
+        <li><a href="ai-coding-tools-disk-audit.html">Disk Audit</a></li>
+        <li><a href="mcp-top-20-audit.html">MCP Audit</a></li>
+        <li><a href="https://github.com/vssinghh/leaktap" rel="noopener">GitHub</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main id="content" class="layout">
+    <h1 tabindex="-1">Stop AI coding agents from leaking your keys, on disk and on the wire.</h1>
+
+    <p class="lead">Use Gitleaks or TruffleHog for git history. <code>leaktap</code> is a single 6 to 8 MB MIT-licensed Rust binary (no daemon, no root certificates, zero telemetry) that finds and scrubs leaked secrets in local transcripts and SQLite <code>-wal</code> databases (<code>~/.claude</code>, <code>~/.codex</code>, Cursor <code>state.vscdb</code>, <code>~/.continue</code>), and wraps live <code>claude</code>, <code>codex</code>, or MCP sessions to strip shell env secrets, block outgoing keys, pin MCP tool schemas, and log startup network calls.</p>
+
+    <div class="code-block">
+      <pre tabindex="0"><code id="home-install"># Read-only local scan on macOS, Linux, Windows (offline after install)
+npx leaktap@0.4.3
+
+# Or install with Homebrew on macOS and Linux
+brew install vssinghh/tap/leaktap &amp;&amp; leaktap</code></pre>
+      <span class="copy-wrap">
+        <button type="button" class="copy-btn" command="--copy" commandfor="home-install" aria-label="Copy leaktap install commands">Copy</button>
+        <span class="copy-status" role="status"></span>
+      </span>
+    </div>
+
+    <p class="meta">129 built-in rules (85 secret, 18 MCP, 14 plugin, 10 wiretap, 2 PII) &middot; Read-only by default &middot; Prebuilt binaries signed with npm Sigstore provenance and GitHub build attestations.</p>
+
+    <figure class="demo-figure">
+      <img src="assets/demo.gif" width="880" height="495" alt="Terminal session running leaktap v0.4.3 to scrub AWS_SECRET_ACCESS_KEY and block an outgoing Stripe key with HTTP 400 leaktap_secret_blocked, log outbound MCP startup hosts, and scan local Claude, Cursor, and MCP files">
+      <figcaption>Live session secret blocking, MCP startup wiretapping, and offline local scan with <code>leaktap v0.4.3</code>.</figcaption>
+    </figure>
+
+    <h2>Empirical Security Audits</h2>
+    <ul>
+      <li><strong><a href="ai-coding-tools-disk-audit.html">Where 10 Popular AI Coding Tools Store Your Pasted Secrets on Disk</a>:</strong> 0 of 10 redact pasted secrets before writing to disk (Codex still carries a literal <code>// TODO: check `text` for sensitive patterns</code>), 9 of 10 store plaintext history, and 8 of 9 plaintext tools keep transcripts or prompt history forever by default. Includes an interactive setup checker for macOS, Linux, and Windows.</li>
+      <li><strong><a href="mcp-top-20-audit.html">Top 20 MCP Server Startup Audit</a>:</strong> 5 of 20 opened non-API outbound HTTPS calls on startup before any tool ran, 7 of 20 ship default-on telemetry (2 with no mention in their root README), 2 pass API keys in CLI flags visible in <code>ps aux</code>, and 0 of 470 live tools had prompt injections.</li>
+    </ul>
+
+    <h2>How <code>leaktap</code> Compares</h2>
+
+    <div tabindex="0" role="region" aria-labelledby="compare-caption" class="table-wrap wide">
+      <table>
+        <caption id="compare-caption">Source-verified comparison of local transcript scrubbing, live wrapping, and footprint</caption>
+        <thead>
+          <tr>
+            <th scope="col">Tool</th>
+            <th scope="col">Local Transcript &amp; SQLite <code>-wal</code> Scrubbing</th>
+            <th scope="col">Live Secret Blocking / Env Stripping</th>
+            <th scope="col">Live MCP Startup Wiretap &amp; Schema Pinning</th>
+            <th scope="col">Runtime Footprint</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code>leaktap</code> (MIT, Rust)</th>
+            <td><strong>Yes</strong> (JSONL, JSON, <code>~/.claude.json</code>, lock-checked SQLite/<code>-wal</code> <code>VACUUM</code>)</td>
+            <td><strong>Yes</strong> (zero-cert loopback wrapper, <code>--block-secrets</code>, <code>--scrub-env</code>)</td>
+            <td><strong>Yes</strong> (<code>HTTP CONNECT</code> hosts + SHA-256 <code>tools/list</code> rug-pull pins)</td>
+            <td>Single 6 to 8 MB binary, no daemon</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>Gitleaks</code> / <code>TruffleHog</code></th>
+            <td>Git repos only (misses <code>~/.claude</code>, <code>state.vscdb</code>, <code>.mcp.json</code>)</td>
+            <td>No</td>
+            <td>No</td>
+            <td>Single binary</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>whatileaked</code> (MIT, Node)</th>
+            <td>Scans transcripts and wipes text/JSONL, <strong>skips Cursor <code>state.vscdb</code> and does not wipe SQLite DBs</strong></td>
+            <td>No (live redaction sold separately)</td>
+            <td>No</td>
+            <td><code>npx</code> (Node 20+, Node 22.13+ for SQLite read)</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>Medusa</code> (AGPL, Python)</th>
+            <td>Scans and purges text/JSONL and shell history, <strong>does not purge SQLite/Cursor DBs</strong></td>
+            <td>No (static scanner)</td>
+            <td>Static repo/MCP checks only</td>
+            <td>Python package (<code>pip</code>)</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>Pipelock</code> (Apache/ELv2, Go)</th>
+            <td>No (egress firewall only)</td>
+            <td><strong>Yes</strong> (full proxy firewall, optional TLS MITM and sandbox)</td>
+            <td><strong>Yes</strong> (bidirectional MCP proxy + signed receipts)</td>
+            <td>Proxy daemon / Docker / Helm</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <p>
+      <a href="https://github.com/vssinghh/leaktap" rel="noopener">Source on GitHub</a> &middot;
+      <a href="https://github.com/vssinghh/leaktap/releases" rel="noopener">Prebuilt Releases</a> &middot;
+      <a href="https://www.npmjs.com/package/leaktap" rel="noopener">npm package</a> &middot;
+      MIT License.
+    </p>
+  </footer>
+
+  <script src="audit.js" defer></script>
+</body>
+</html>

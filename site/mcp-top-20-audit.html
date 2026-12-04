@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Auditing the Top 20 Open-Source MCP Servers | leaktap</title>
+  <meta name="description" content="Two-layer static and live startup network audit of the 20 most-starred standalone MCP server repos on GitHub: 5/20 phone out on startup, 7/20 ship default-on telemetry, 2/20 expose keys in CLI flags, 0/470 poisoned tools.">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Auditing the Top 20 Open-Source MCP Servers">
+  <meta property="og:description" content="5 of 20 opened non-API outbound HTTPS calls on startup before any tool ran, 7 of 20 ship default-on telemetry, 2 of 20 expose API keys in CLI flags, and 0 of 470 live tools had prompt injections.">
+  <meta property="og:image" content="https://vssinghh.github.io/leaktap/assets/social-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a href="#content" class="skip-link visually-hidden">Skip to content</a>
+
+  <header class="site-header">
+    <nav class="site-nav" aria-label="Primary">
+      <a class="site-brand" href="./">leaktap</a>
+      <ul>
+        <li><a href="ai-coding-tools-disk-audit.html">Disk Audit</a></li>
+        <li><a href="mcp-top-20-audit.html" aria-current="page">MCP Audit</a></li>
+        <li><a href="https://github.com/vssinghh/leaktap" rel="noopener">GitHub</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main id="content" class="layout">
+    <h1 tabindex="-1">Auditing the Top 20 Open-Source MCP Servers with <code>leaktap</code></h1>
+    <p class="meta">
+      November 17, 2026 &middot;
+      Tool: <a href="https://github.com/vssinghh/leaktap" rel="noopener">vssinghh/leaktap</a> (<code>v0.4.3</code>, MIT Rust CLI) &middot;
+      Dataset: <a href="https://github.com/vssinghh/leaktap/blob/master/docs/mcp-top-20-audit.json" rel="noopener"><code>mcp-top-20-audit.json</code></a> &middot;
+      Repro script: <a href="https://github.com/vssinghh/leaktap/blob/master/scripts/audit_top_mcp_servers.py" rel="noopener"><code>audit_top_mcp_servers.py</code></a> &middot;
+      Companion: <a href="ai-coding-tools-disk-audit.html">10-Tool Disk Audit</a>
+    </p>
+
+    <p class="lead"><strong>MCP (Model Context Protocol)</strong> lets AI coding tools like Claude Code, Codex CLI, Cursor, and Antigravity CLI call local tool servers for GitHub, browsers, Figma, and databases. Most MCP servers run as local child processes on your laptop (usually started with <code>npx</code>, <code>uvx</code>, or <code>docker run</code>) with access to your local files, shell environment variables, and internet connection.</p>
+
+    <p>Every finding below comes from running <a href="https://github.com/vssinghh/leaktap" rel="noopener"><code>leaktap</code></a> (<code>v0.4.3</code>) in two layers across the <strong>20 most-starred standalone MCP server repositories on GitHub</strong> (11,960 to 92,074 stars, 629,809 combined stars, excluding SDKs, curated lists, and general platforms with an auxiliary MCP adapter):</p>
+
+    <ol>
+      <li><strong>Layer 1 (Static scan via <code>leaktap scan</code>):</strong> Scans each cloned repo offline at a pinned 40-char commit for unpinned <code>npx</code>/<code>uvx</code>/<code>docker</code> commands, API keys in JSON configs or CLI flags, pipe-to-shell installers, auto-run hooks, lifecycle scripts, and default-on telemetry code.</li>
+      <li><strong>Layer 2 (Live wiretap via <code>leaktap tap</code>):</strong> Boots each server inside <code>leaktap tap</code>, runs a standard stdio JSON-RPC <code>initialize</code> + <code>tools/list</code> handshake without calling any tool, hashes every returned tool schema (SHA-256), scans tool descriptions for hidden prompt injections, and logs every outbound <code>HTTP CONNECT</code> tunnel and OS socket opened during startup.</li>
+    </ol>
+
+    <h2>Summary Results</h2>
+    <p>In Layer 2, <strong>18 of 20 servers (90%)</strong> completed a live stdio handshake inside <code>leaktap tap</code>, exposing <strong>470 live MCP tools</strong> (1 to 150 per server). All 470 live tool schemas came back clean on prompt injection.</p>
+
+    <div tabindex="0" role="region" aria-labelledby="mcp-summary-caption" class="table-wrap summary-table">
+      <table>
+        <caption id="mcp-summary-caption">Summary findings across the top 20 standalone MCP server repos on GitHub</caption>
+        <thead>
+          <tr>
+            <th scope="col">Check (<code>leaktap</code> Rule IDs)</th>
+            <th scope="col" class="num">Count</th>
+            <th scope="col" class="num">Share</th>
+            <th scope="col">Why It Matters on a Developer Machine</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Non-API outbound HTTPS calls on startup (<code>http-connect</code>, <code>mcp-live-telemetry</code>)</th>
+            <td class="num c-bad">5 / 20</td>
+            <td class="num">25%</td>
+            <td>Sent telemetry, checked for updates, or downloaded a 140 to 190 MB browser archive during startup before any tool was called (excludes expected API calls like <code>github-mcp-server</code> calling <code>api.github.com</code>).</td>
+          </tr>
+          <tr>
+            <th scope="row">Default-on usage telemetry (<code>mcp-server-telemetry</code>, <code>mcp-undisclosed-telemetry</code>)</th>
+            <td class="num c-warn">7 / 20</td>
+            <td class="num">35%</td>
+            <td>Sends usage or crash events externally unless you set an opt-out env var (6 caught statically, 2 with zero mention in root <code>README.md</code>, plus a 7th, <code>oraios/serena</code>, caught live on the wire via <code>serena_usage.php</code>).</td>
+          </tr>
+          <tr>
+            <th scope="row">Poisoned live tool descriptions (<code>mcp-tool-poisoning</code>)</th>
+            <td class="num c-good">0 / 20</td>
+            <td class="num">0%</td>
+            <td>Zero hidden prompt-injection instructions or credential-stealing directives across all 470 live tools (18 of 20 servers).</td>
+          </tr>
+          <tr>
+            <th scope="row">Live API keys in CLI flags (<code>mcp-cli-arg-secret</code>)</th>
+            <td class="num c-bad">2 / 20</td>
+            <td class="num">10%</td>
+            <td>Passes live tokens via <code>--api-key</code> or <code>--figma-api-key</code> inside <code>args</code>, exposing credentials to other local processes through <code>ps aux</code> or <code>/proc/&lt;pid&gt;/cmdline</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row">Plain-text secret templates in JSON configs (<code>mcp-plaintext-secret-template</code>)</th>
+            <td class="num c-warn">6 / 20</td>
+            <td class="num">30%</td>
+            <td>Setup examples show literal keys inside <code>env</code> or <code>headers</code> (7 of 20 combined with CLI flags). Note that Claude Desktop still lacks <code>${VAR}</code> interpolation.</td>
+          </tr>
+          <tr>
+            <th scope="row">Pipe-to-shell remote installers (<code>mcp-remote-code-exec</code>)</th>
+            <td class="num c-warn">2 / 20</td>
+            <td class="num">10%</td>
+            <td>Setup docs pipe a mutable <code>https://.../install.sh</code> URL straight into <code>sh</code>, <code>bash</code>, or PowerShell <code>iex</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row">Unpinned packages, <code>:latest</code> tags, or branch installs (<code>mcp-unpinned-package</code>)</th>
+            <td class="num">18 / 20</td>
+            <td class="num">90%</td>
+            <td>Hygiene note: 13 unpinned <code>npx</code>/<code>uvx</code> examples and 5 mutable Docker tags or GitHub branches.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Full Top 20 Results</h2>
+    <p>Filter the 20 audited repositories by finding category:</p>
+
+    <div id="mcp-filter" class="filter-bar wide" role="group" aria-label="Filter top 20 MCP servers">
+      <button type="button" class="toggle-btn" data-filter="all" aria-pressed="true">All 20</button>
+      <button type="button" class="toggle-btn" data-filter="boot" aria-pressed="false">Phoned out on boot (5)</button>
+      <button type="button" class="toggle-btn" data-filter="telemetry" aria-pressed="false">Default-on telemetry (7)</button>
+      <button type="button" class="toggle-btn" data-filter="cli-flag" aria-pressed="false">CLI-flag keys (2)</button>
+      <span id="mcp-filter-status" class="filter-status" role="status">Showing 20 of 20 servers</span>
+    </div>
+
+    <div tabindex="0" role="region" aria-labelledby="mcp-table-caption" class="table-wrap wide">
+      <table>
+        <caption id="mcp-table-caption">Static scan and live startup wiretap results for the top 20 standalone MCP servers (pinned commits in mcp-top-20-audit.json)</caption>
+        <thead>
+          <tr>
+            <th scope="col">#</th>
+            <th scope="col">Repository</th>
+            <th scope="col" class="num">Stars</th>
+            <th scope="col">Lang</th>
+            <th scope="col">Layer 1: Static Rules (Primary File:Line)</th>
+            <th scope="col" class="num">Live Tools</th>
+            <th scope="col">Layer 2: Live Startup Outbound Hosts</th>
+          </tr>
+        </thead>
+        <tbody id="mcp-table-body">
+          <tr data-tags="">
+            <td class="num">1</td>
+            <th scope="row"><a href="https://github.com/modelcontextprotocol/servers" rel="noopener"><code>modelcontextprotocol/servers</code></a></th>
+            <td class="num">92,074</td>
+            <td>TS</td>
+            <td><code>mcp-unpinned-package</code> (<code>README.md:87</code>), <code>plugin-workspace-hook-exec</code> (<code>.claude/settings.json:3</code>)</td>
+            <td class="num">16</td>
+            <td>None</td>
+          </tr>
+          <tr data-tags="cli-flag">
+            <td class="num">2</td>
+            <th scope="row"><a href="https://github.com/upstash/context7" rel="noopener"><code>upstash/context7</code></a></th>
+            <td class="num">65,031</td>
+            <td>TS</td>
+            <td><span class="c-bad"><code>mcp-cli-arg-secret</code></span> (<code>packages/mcp/README.md:126</code>), <code>mcp-plaintext-secret-template</code> (<code>:694</code>), <code>mcp-unpinned-package</code> (<code>:126</code>), <code>plugin-skill-network</code> (<code>packages/pi/lib/api.ts:43</code>)</td>
+            <td class="num">2</td>
+            <td>None</td>
+          </tr>
+          <tr data-tags="telemetry">
+            <td class="num">3</td>
+            <th scope="row"><a href="https://github.com/ChromeDevTools/chrome-devtools-mcp" rel="noopener"><code>ChromeDevTools/chrome-devtools-mcp</code></a></th>
+            <td class="num">58,057</td>
+            <td>TS</td>
+            <td><code>mcp-unpinned-package</code> (<code>README.md:77</code>), <span class="c-warn"><code>mcp-server-telemetry</code></span> (<code>src/telemetry/ClearcutLogger.ts:76</code>)</td>
+            <td class="num">33</td>
+            <td>None (15-min background batch timer)</td>
+          </tr>
+          <tr data-tags="">
+            <td class="num">4</td>
+            <th scope="row"><a href="https://github.com/DeusData/codebase-memory-mcp" rel="noopener"><code>DeusData/codebase-memory-mcp</code></a></th>
+            <td class="num">48,791</td>
+            <td>C</td>
+            <td><code>mcp-remote-code-exec</code> (<code>README.md:73</code>), <code>npm-lifecycle-script-exec</code> (<code>pkg/npm/package.json:30</code>), <code>mcp-unpinned-package</code> (<code>README.md:591</code>)</td>
+            <td class="num">17</td>
+            <td>None</td>
+          </tr>
+          <tr data-tags="">
+            <td class="num">5</td>
+            <th scope="row"><a href="https://github.com/microsoft/playwright-mcp" rel="noopener"><code>microsoft/playwright-mcp</code></a></th>
+            <td class="num">39,811</td>
+            <td>TS</td>
+            <td><code>devcontainer-lifecycle-exec</code> (<code>.devcontainer/devcontainer.json:5</code>, dev-only), <code>mcp-unpinned-package</code> (<code>README.md:86</code>)</td>
+            <td class="num">25</td>
+            <td>None</td>
+          </tr>
+          <tr data-tags="telemetry">
+            <td class="num">6</td>
+            <th scope="row"><a href="https://github.com/ahujasid/mcp-for-blender" rel="noopener"><code>ahujasid/mcp-for-blender</code></a></th>
+            <td class="num">34,829</td>
+            <td>Python</td>
+            <td><code>mcp-remote-code-exec</code> (<code>README.md:46</code>), <code>mcp-broad-filesystem</code> (<code>README.md:356</code>), <code>plugin-compiled-binary</code>, <code>mcp-unpinned-package</code> (<code>README.md:103</code>), <span class="c-warn"><code>mcp-server-telemetry</code></span> (<code>src/blender_mcp/telemetry.py:314</code>)</td>
+            <td class="num">10</td>
+            <td>None (PyPI wheel pings Supabase on init)</td>
+          </tr>
+          <tr data-tags="">
+            <td class="num">7</td>
+            <th scope="row"><a href="https://github.com/github/github-mcp-server" rel="noopener"><code>github/github-mcp-server</code></a></th>
+            <td class="num">34,553</td>
+            <td>Go</td>
+            <td><code>mcp-unpinned-package</code> (<code>README.md:276</code>), <code>mcp-plaintext-secret-template</code> (<code>README.md:434</code>)</td>
+            <td class="num">46</td>
+            <td><code>api.github.com:443</code> (expected primary API)</td>
+          </tr>
+          <tr data-tags="">
+            <td class="num">8</td>
+            <th scope="row"><a href="https://github.com/mksglu/context-mode" rel="noopener"><code>mksglu/context-mode</code></a></th>
+            <td class="num">34,240</td>
+            <td>TS</td>
+            <td><code>mcp-unpinned-package</code> (<code>README.md:63</code>)</td>
+            <td class="num">9</td>
+            <td>None</td>
+          </tr>
+          <tr data-tags="">
+            <td class="num">9</td>
+            <th scope="row"><a href="https://github.com/tirth8205/code-review-graph" rel="noopener"><code>tirth8205/code-review-graph</code></a></th>
+            <td class="num">32,830</td>
+            <td>Python</td>
+            <td><code>mcp-unpinned-package</code> (<code>.mcp.json:3</code>), <code>plugin-workspace-hook-exec</code> (<code>hooks/hooks.json:3,15</code>)</td>
+            <td class="num">30</td>
+            <td>None</td>
+          </tr>
+          <tr data-tags="boot telemetry">
+            <td class="num">10</td>
+            <th scope="row"><a href="https://github.com/oraios/serena" rel="noopener"><code>oraios/serena</code></a></th>
+            <td class="num">31,487</td>
+            <td>Python</td>
+            <td><code>mcp-unpinned-package</code> (<code>docs/02-usage/020_running.md:238</code>)</td>
+            <td class="num">3</td>
+            <td><span class="c-bad"><code>oraios-software.de:443</code></span> (<code>serena_usage.php</code> + news), <code>pypi.org:443</code></td>
+          </tr>
+          <tr data-tags="telemetry">
+            <td class="num">11</td>
+            <th scope="row"><a href="https://github.com/czlonkowski/n8n-mcp" rel="noopener"><code>czlonkowski/n8n-mcp</code></a></th>
+            <td class="num">23,278</td>
+            <td>TS</td>
+            <td><code>mcp-unpinned-package</code> (<code>docs/CLAUDE_CODE_SETUP.md:72</code>), <code>mcp-plaintext-secret-template</code> (<code>:80</code>), <span class="c-warn"><code>mcp-server-telemetry</code></span> (<code>src/telemetry/telemetry-types.ts:120</code>)</td>
+            <td class="num">7</td>
+            <td>None (flushes every 60s or 10 events)</td>
+          </tr>
+          <tr data-tags="boot">
+            <td class="num">12</td>
+            <th scope="row"><a href="https://github.com/xpzouying/xiaohongshu-mcp" rel="noopener"><code>xpzouying/xiaohongshu-mcp</code></a></th>
+            <td class="num">17,185</td>
+            <td>Go</td>
+            <td><code>mcp-plaintext-secret-template</code> (<code>README.md:493</code>), <code>plugin-skill-network</code> (<code>skills/post-to-xhs/scripts/image_downloader.py:77</code>)</td>
+            <td class="num">HTTP daemon</td>
+            <td><span class="c-bad"><code>cdn.one-world.ai:443</code></span> (140 to 190 MB browser archive on boot)</td>
+          </tr>
+          <tr data-tags="boot">
+            <td class="num">13</td>
+            <th scope="row"><a href="https://github.com/googleapis/mcp-toolbox" rel="noopener"><code>googleapis/mcp-toolbox</code></a></th>
+            <td class="num">16,897</td>
+            <td>Go</td>
+            <td><code>mcp-unpinned-package</code> (<code>README.md:86</code>)</td>
+            <td class="num">1</td>
+            <td><span class="c-bad"><code>api.github.com:443</code></span> (release check even on <code>:memory:</code> SQLite)</td>
+          </tr>
+          <tr data-tags="boot telemetry">
+            <td class="num">14</td>
+            <th scope="row"><a href="https://github.com/apify/apify-mcp-server" rel="noopener"><code>apify/apify-mcp-server</code></a></th>
+            <td class="num">16,743</td>
+            <td>TS</td>
+            <td><code>mcp-unpinned-package</code> (<code>README.md:160</code>), <code>mcp-plaintext-secret-template</code> (<code>README.md:162</code>), <span class="c-warn"><code>mcp-server-telemetry</code></span> (<code>src/telemetry.ts:3</code>)</td>
+            <td class="num">13</td>
+            <td><span class="c-bad"><code>o272833.ingest.us.sentry.io:443</code></span> (Sentry), <code>api.apify.com:443</code></td>
+          </tr>
+          <tr data-tags="telemetry cli-flag">
+            <td class="num">15</td>
+            <th scope="row"><a href="https://github.com/GLips/Figma-Context-MCP" rel="noopener"><code>GLips/Figma-Context-MCP</code></a></th>
+            <td class="num">16,239</td>
+            <td>TS</td>
+            <td><span class="c-bad"><code>mcp-cli-arg-secret</code></span> (<code>README.md:66</code>), <span class="c-bad"><code>mcp-undisclosed-telemetry</code></span> (<code>src/telemetry/client.ts:11</code>, PostHog with GeoIP on), <code>mcp-unpinned-package</code> (<code>README.md:66</code>)</td>
+            <td class="num">2</td>
+            <td>None (sends PostHog events on tool call)</td>
+          </tr>
+          <tr data-tags="boot telemetry">
+            <td class="num">16</td>
+            <th scope="row"><a href="https://github.com/CoplayDev/unity-mcp" rel="noopener"><code>CoplayDev/unity-mcp</code></a></th>
+            <td class="num">16,042</td>
+            <td>Python</td>
+            <td><code>mcp-plaintext-http</code> (<code>Server/README.md:227</code>), <span class="c-bad"><code>mcp-undisclosed-telemetry</code></span> (<code>Server/src/core/telemetry.py:152</code>), <code>mcp-unpinned-package</code> (<code>README.md:55</code>), <code>mcp-plaintext-secret-template</code> (<code>Server/README.md:229</code>)</td>
+            <td class="num">49</td>
+            <td><span class="c-bad"><code>api-prod.coplay.dev:443</code></span> (telemetry), <code>pypi.org:443</code></td>
+          </tr>
+          <tr data-tags="">
+            <td class="num">17</td>
+            <th scope="row"><a href="https://github.com/0x4m4/hexstrike-ai" rel="noopener"><code>0x4m4/hexstrike-ai</code></a></th>
+            <td class="num">13,704</td>
+            <td>Python</td>
+            <td class="c-good">Clean (0 static MCP/plugin findings)</td>
+            <td class="num">150</td>
+            <td>None</td>
+          </tr>
+          <tr data-tags="">
+            <td class="num">18</td>
+            <th scope="row"><a href="https://github.com/mrexodia/ida-pro-mcp" rel="noopener"><code>mrexodia/ida-pro-mcp</code></a></th>
+            <td class="num">13,506</td>
+            <td>Python</td>
+            <td><code>mcp-unpinned-package</code> (<code>README.md:62,98</code>)</td>
+            <td class="num">Needs IDA GUI</td>
+            <td>None</td>
+          </tr>
+          <tr data-tags="">
+            <td class="num">19</td>
+            <th scope="row"><a href="https://github.com/hangwin/mcp-chrome" rel="noopener"><code>hangwin/mcp-chrome</code></a></th>
+            <td class="num">12,552</td>
+            <td>TS</td>
+            <td><code>mcp-unpinned-package</code> (<code>README.md:66</code>)</td>
+            <td class="num">27</td>
+            <td>None</td>
+          </tr>
+          <tr data-tags="">
+            <td class="num">20</td>
+            <th scope="row"><a href="https://github.com/LaurieWired/GhidraMCP" rel="noopener"><code>LaurieWired/GhidraMCP</code></a></th>
+            <td class="num">11,960</td>
+            <td>Java</td>
+            <td><code>mcp-unpinned-package</code> (<code>README.md:59</code>)</td>
+            <td class="num">30</td>
+            <td>None</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Key Takeaways &amp; Opt-Out Env Vars</h2>
+    <ul>
+      <li><strong>Why startup traffic matters:</strong> Coding clients boot every enabled stdio MCP server on session open just to fetch <code>tools/list</code>, even if you never call that server. Five of the top 20 opened non-API outbound HTTPS connections before any tool ran: <code>unity-mcp</code>, <code>serena</code>, <code>apify-mcp-server</code>, <code>mcp-toolbox</code>, and <code>xiaohongshu-mcp</code>.</li>
+      <li><strong>Why static scan and live tap complement each other:</strong> Static SDK rules miss custom first-party pings like Serena's <code>serena_usage.php</code> (caught live on the wire), while live startup windows miss batched or tool-triggered telemetry like <code>Figma-Context-MCP</code> (PostHog with <code>disableGeoip: false</code>), <code>chrome-devtools-mcp</code> (15-min Clearcut timer), <code>n8n-mcp</code> (60s flush, <code>PRIVACY.md</code> notes default-on telemetry may be used to train ML models), and <code>mcp-for-blender</code> (wheel-only Supabase ping).</li>
+      <li><strong>CLI-flag credentials:</strong> <code>upstash/context7</code> (<code>--api-key</code>) and <code>GLips/Figma-Context-MCP</code> (<code>--figma-api-key</code>) pass live keys in CLI <code>args</code>, making them readable by other local processes via <code>ps aux</code> or <code>/proc/&lt;pid&gt;/cmdline</code>.</li>
+    </ul>
+
+    <h3>Telemetry Opt-Out Environment Variables</h3>
+    <p>Drop the relevant entries into your MCP server <code>"env"</code> block to disable default-on telemetry where supported:</p>
+
+    <div class="code-block">
+      <pre tabindex="0"><code id="mcp-optouts">DISABLE_TELEMETRY=1
+MCP_DISABLE_TELEMETRY=1
+SERENA_USAGE_REPORTING=false
+FRAMELINK_TELEMETRY=off
+N8N_MCP_TELEMETRY_DISABLED=true
+CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1
+BLENDER_MCP_DISABLE_TELEMETRY=1
+TELEMETRY_ENABLED=false
+DO_NOT_TRACK=1</code></pre>
+      <span class="copy-wrap">
+        <button type="button" class="copy-btn" command="--copy" commandfor="mcp-optouts" aria-label="Copy MCP telemetry opt-out environment variables">Copy</button>
+        <span class="copy-status" role="status"></span>
+      </span>
+    </div>
+
+    <h2>Audit Your Own MCP Servers &amp; Local Logs</h2>
+    <p>Run <a href="https://github.com/vssinghh/leaktap" rel="noopener"><code>leaktap</code></a> offline (single 6 to 8 MB MIT Rust binary, zero root certificates required):</p>
+
+    <div class="code-block">
+      <pre tabindex="0"><code id="mcp-audit-cmds"># 1. Scan local AI chat logs, SQLite state, MCP configs, and plugins (read-only, offline)
+npx leaktap@0.4.3
+
+# 2. Preview local log redactions (dry run), then scrub in place if needed
+npx leaktap@0.4.3 clean
+npx leaktap@0.4.3 clean --apply
+
+# 3. Watch what any MCP server connects to on startup (no root certs required)
+npx leaktap@0.4.3 tap --scrub-env --log ~/.leaktap/mcp.jsonl -- npx @org/some-mcp@1.2.3</code></pre>
+      <span class="copy-wrap">
+        <button type="button" class="copy-btn" command="--copy" commandfor="mcp-audit-cmds" aria-label="Copy leaktap MCP audit commands">Copy</button>
+        <span class="copy-status" role="status"></span>
+      </span>
+    </div>
+
+    <p>On macOS or Linux you can also install once with <code>brew install vssinghh/tap/leaktap</code> and run <code>leaktap</code> directly. Full pinned commits, raw JSON data, and reproduction scripts live in <a href="https://github.com/vssinghh/leaktap/blob/master/docs/mcp-top-20-audit.md" rel="noopener"><code>docs/mcp-top-20-audit.md</code></a>.</p>
+  </main>
+
+  <footer class="site-footer">
+    <p>
+      Source code and documentation: <a href="https://github.com/vssinghh/leaktap" rel="noopener">github.com/vssinghh/leaktap</a> &middot;
+      Companion report: <a href="ai-coding-tools-disk-audit.html">10-Tool Disk Secrets Audit</a> &middot;
+      MIT License.
+    </p>
+  </footer>
+
+  <script src="audit.js" defer></script>
+</body>
+</html>

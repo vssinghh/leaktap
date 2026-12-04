@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Where 10 Popular AI Coding Tools Store Your Pasted Secrets on Disk | leaktap</title>
+  <meta name="description" content="Source-verified audit of local secret storage, retention defaults, Unix permissions, and SQLite WAL behavior across Claude Code, Codex CLI, Cursor, Gemini CLI, Windsurf, Cline, Aider, OpenCode, Continue, and Goose.">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Where 10 Popular AI Coding Tools Store Your Pasted Secrets on Disk">
+  <meta property="og:description" content="0 of 10 redact pasted secrets before writing to disk. 9 of 10 store plaintext chat history. 8 of 9 plaintext tools keep history forever by default.">
+  <meta property="og:image" content="https://vssinghh.github.io/leaktap/assets/social-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a href="#content" class="skip-link visually-hidden">Skip to content</a>
+
+  <header class="site-header">
+    <nav class="site-nav" aria-label="Primary">
+      <a class="site-brand" href="./">leaktap</a>
+      <ul>
+        <li><a href="ai-coding-tools-disk-audit.html" aria-current="page">Disk Audit</a></li>
+        <li><a href="mcp-top-20-audit.html">MCP Audit</a></li>
+        <li><a href="https://github.com/vssinghh/leaktap" rel="noopener">GitHub</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main id="content" class="layout">
+    <h1 tabindex="-1">Where 10 Popular AI Coding Tools Store Your Pasted Secrets on Disk</h1>
+    <p class="meta">
+      December 3, 2026 &middot;
+      Tool: <a href="https://github.com/vssinghh/leaktap" rel="noopener">vssinghh/leaktap</a> (<code>v0.4.3</code>, MIT Rust CLI) &middot;
+      Companion: <a href="mcp-top-20-audit.html">Top 20 MCP Server Audit</a> &middot;
+      <a href="#disk-checker">Check your setup</a>
+    </p>
+
+    <p class="lead">Tools like Gitleaks and TruffleHog guard your git history, so they never look inside <code>~/.claude</code>, <code>~/.codex</code>, <code>~/.continue</code>, or your editor's <code>state.vscdb</code> SQLite databases. When you paste a <code>.env</code> file, a production database URL, or a <code>curl</code> command with a bearer token into an AI coding tool while debugging, that secret gets written straight into local session transcripts, prompt histories, and SQLite Write-Ahead Log (<code>-wal</code>) files.</p>
+
+    <p>To measure how widely this happens and what survives cleanup, I audited the local storage behavior of the <strong>10 most widely used AI coding tools</strong>: <strong>Claude Code, Codex CLI, Cursor, Gemini CLI, Windsurf, Cline, Aider, OpenCode, Continue, and Goose</strong>. Findings for the <strong>7 open-source codebases</strong> come directly from pinned commits and exact <code>file:line</code> checks in their GitHub repositories. Findings for the <strong>3 closed-source clients</strong> (Claude Code, Cursor, and Windsurf) come from official vendor documentation, public issue trackers, and documented on-disk storage formats.</p>
+
+    <h2>Summary Results</h2>
+
+    <div tabindex="0" role="region" aria-labelledby="summary-caption" class="table-wrap summary-table">
+      <table>
+        <caption id="summary-caption">Summary of local secret-storage checks across 10 AI coding tools (verified December 3, 2026)</caption>
+        <thead>
+          <tr>
+            <th scope="col">Check Across 10 Tools</th>
+            <th scope="col" class="num">Count</th>
+            <th scope="col" class="num">Share</th>
+            <th scope="col">Why It Matters on a Developer Machine</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Redacts pasted secrets before writing to disk</th>
+            <td class="num c-bad">0 / 10</td>
+            <td class="num">0%</td>
+            <td>Zero tools scrub API keys or <code>.env</code> output pasted into prompts or returned by tools before saving them locally. Codex CLI still carries a literal <code>// TODO: check `text` for sensitive patterns</code> above its <code>history.jsonl</code> write.</td>
+          </tr>
+          <tr>
+            <th scope="row">Stores primary chat history in plaintext</th>
+            <td class="num c-bad">9 / 10</td>
+            <td class="num">90%</td>
+            <td>Only <strong>Windsurf</strong> encrypts primary Cascade conversation files (<code>~/.codeium/windsurf/cascade/*.pb</code>) per conversation UUID. The other 9 write unencrypted JSONL, JSON, Markdown, or SQLite WAL files.</td>
+          </tr>
+          <tr>
+            <th scope="row">Keeps transcripts or prompt history forever</th>
+            <td class="num c-bad">8 / 9</td>
+            <td class="num">89%</td>
+            <td>7 plaintext tools have zero automatic expiration. Claude Code sweeps session transcripts at 30 days but keeps <code>~/.claude/history.jsonl</code> forever unless HIPAA org settings apply. Only Gemini CLI defaults to 30-day chat retention (its sweep still skips <code>shell_history</code>).</td>
+          </tr>
+          <tr>
+            <th scope="row">Enforces owner-only Unix mode (<code>0600</code> / <code>0700</code>)</th>
+            <td class="num c-warn">3 / 9</td>
+            <td class="num">33%</td>
+            <td><strong>OpenCode</strong> (<code>0600</code> on <code>.db</code>, <code>-wal</code>, <code>-shm</code>), <strong>Goose</strong> (<code>0700</code> on <code>sessions/</code>), and <strong>Claude Code</strong> (<code>0600</code> on transcripts, with an open gap on workflow journals). Codex locks <code>history.jsonl</code> to <code>0600</code> but leaves <code>rollout-*.jsonl</code> at default umask (<code>0644</code>).</td>
+          </tr>
+          <tr>
+            <th scope="row">Uses SQLite WAL where deleted rows can linger</th>
+            <td class="num c-warn">4 / 10</td>
+            <td class="num">40%</td>
+            <td>Cursor (<code>state.vscdb</code>), OpenCode (<code>opencode.db</code>), Goose (<code>sessions.db</code>), and Codex (<code>state_5.sqlite</code>, <code>logs_2.sqlite</code>). Without <code>PRAGMA secure_delete = ON</code> and <code>VACUUM</code>, deleted rows remain recoverable in free pages or uncheckpointed <code>-wal</code> frames.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <section id="disk-checker" class="checker" aria-labelledby="checker-heading">
+      <div class="checker-head">
+        <h2 id="checker-heading">Check your setup</h2>
+        <div class="checker-actions">
+          <button type="button" class="text-btn" id="checker-select-all">Select all 10</button>
+          <button type="button" class="text-btn" id="checker-clear">Clear</button>
+        </div>
+      </div>
+
+      <div class="control-row" role="group" aria-label="Operating system">
+        <span class="control-label">OS:</span>
+        <button type="button" class="toggle-btn" data-os="macos" aria-pressed="true">macOS</button>
+        <button type="button" class="toggle-btn" data-os="linux" aria-pressed="false">Linux</button>
+        <button type="button" class="toggle-btn" data-os="windows" aria-pressed="false">Windows</button>
+      </div>
+
+      <div class="control-row" role="group" aria-label="AI coding tools you use">
+        <span class="control-label">Tools:</span>
+        <button type="button" class="toggle-btn" data-tool="claude-code" aria-pressed="true">Claude Code</button>
+        <button type="button" class="toggle-btn" data-tool="codex" aria-pressed="true">Codex CLI</button>
+        <button type="button" class="toggle-btn" data-tool="cursor" aria-pressed="false">Cursor</button>
+        <button type="button" class="toggle-btn" data-tool="gemini-cli" aria-pressed="false">Gemini CLI</button>
+        <button type="button" class="toggle-btn" data-tool="windsurf" aria-pressed="false">Windsurf</button>
+        <button type="button" class="toggle-btn" data-tool="cline" aria-pressed="false">Cline</button>
+        <button type="button" class="toggle-btn" data-tool="aider" aria-pressed="false">Aider</button>
+        <button type="button" class="toggle-btn" data-tool="opencode" aria-pressed="false">OpenCode</button>
+        <button type="button" class="toggle-btn" data-tool="continue" aria-pressed="false">Continue</button>
+        <button type="button" class="toggle-btn" data-tool="goose" aria-pressed="false">Goose</button>
+      </div>
+
+      <div class="checker-results">
+        <div id="checker-list" aria-live="polite">
+          <div class="tool-item">
+            <div class="tool-item-head"><strong>Claude Code</strong><span class="tool-meta">Plaintext JSONL &amp; JSON</span></div>
+            <p><strong>Paths (macOS):</strong> <code>~/.claude/projects/&lt;proj&gt;/&lt;id&gt;.jsonl, ~/.claude/history.jsonl, ~/.claude/paste-cache/, ~/.claude.json</code></p>
+          </div>
+        </div>
+
+        <p class="checker-cmd-label">Offline read-only scan command for your selection:</p>
+        <div class="code-block">
+          <pre tabindex="0"><code id="tailored-cmd">npx leaktap@0.4.3</code></pre>
+          <span class="copy-wrap">
+            <button type="button" class="copy-btn" command="--copy" commandfor="tailored-cmd" aria-label="Copy tailored leaktap scan command">Copy</button>
+            <span class="copy-status" role="status"></span>
+          </span>
+        </div>
+        <p id="checker-note" class="checker-note">Read-only by default, zero telemetry, offline after npm download. On macOS/Linux you can also install via <code>brew install vssinghh/tap/leaktap</code>.</p>
+      </div>
+    </section>
+
+    <h2>Key Findings</h2>
+
+    <h3 id="finding-1">1. Zero of the 10 tools redact pasted secrets before writing to disk</h3>
+    <p>None of the 10 tools scan user prompts or tool stdout for API keys, private keys, or database passwords before persisting conversation logs:</p>
+    <ul>
+      <li><strong>Codex CLI (<code>openai/codex</code>):</strong> Right before serializing and appending every user prompt to <code>~/.codex/history.jsonl</code>, <a href="https://github.com/openai/codex/blob/c4c02a3b7aadb7e6ad5b2ad1f27c0851dc80943b/codex-rs/message-history/src/lib.rs#L119" rel="noopener"><code>codex-rs/message-history/src/lib.rs:119</code></a> contains an unimplemented placeholder: <code>// TODO: check `text` for sensitive patterns</code>. Full session transcripts under <code>~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl</code> likewise persist raw prompts and tool outputs without secret scrubbing.</li>
+      <li><strong>Claude Code (<code>anthropics/claude-code</code>):</strong> Anthropic's official <a href="https://code.claude.com/docs/en/claude-directory" rel="noopener"><code>.claude</code> directory documentation</a> states plainly under <em>Plaintext storage</em>: "Transcripts and history are not encrypted at rest. OS file permissions are the only protection. If a tool reads a <code>.env</code> file or a command prints a credential, that value is written to <code>projects/&lt;project&gt;/&lt;session&gt;.jsonl</code>."</li>
+      <li><strong>Aider (<code>Aider-AI/aider</code>):</strong> <a href="https://github.com/Aider-AI/aider/blob/5dc9490bb35f9729ef2c95d00a19ccd30c26339c/aider/main.py#L750" rel="noopener"><code>aider/main.py:750</code></a> calls <code>scrub_sensitive_info(args, cmd_line)</code> to scrub startup CLI flags such as <code>--api-key</code>, so startup logs stay clean. However, <a href="https://github.com/Aider-AI/aider/blob/5dc9490bb35f9729ef2c95d00a19ccd30c26339c/aider/io.py#L740" rel="noopener"><code>aider/io.py:740</code></a> and <a href="https://github.com/Aider-AI/aider/blob/5dc9490bb35f9729ef2c95d00a19ccd30c26339c/aider/io.py#L1131" rel="noopener"><code>aider/io.py:1131</code></a> append raw user prompts and command output directly into <code>.aider.input.history</code> and <code>.aider.chat.history.md</code> inside your git repository root. Because <a href="https://github.com/Aider-AI/aider/blob/5dc9490bb35f9729ef2c95d00a19ccd30c26339c/aider/main.py#L163-L164" rel="noopener"><code>aider/main.py:163-164</code></a> offers to add <code>.aider*</code> to <code>.gitignore</code>, those plaintext files stay invisible to <code>git status</code> and git-only secret scanners while sitting indefinitely in your working tree.</li>
+      <li><strong>Gemini CLI, Cursor, Cline, OpenCode, Continue, and Goose:</strong> All write raw conversation payloads straight into JSONL, JSON, or SQLite tables without secret redaction.</li>
+    </ul>
+
+    <h3 id="finding-2">2. Deleting a chat in the UI does not always remove the secret from disk</h3>
+    <p>Even if you realize you pasted a production key and immediately delete the chat in your editor or CLI, shadow copies and unvacuumed SQLite pages can keep the secret on disk:</p>
+    <ul>
+      <li><strong>Continue (<code>continuedev/continue</code>):</strong> Deleting a conversation in Continue's History UI calls <a href="https://github.com/continuedev/continue/blob/5522c6f44ca0ac3528b37244818fbfa39b5af470/core/util/history.ts#L60-L84" rel="noopener"><code>HistoryManager.delete()</code> in <code>core/util/history.ts:60-84</code></a>, which unlinks <code>~/.continue/sessions/&lt;sessionId&gt;.json</code> and updates <code>sessions.json</code>. Separately, <a href="https://github.com/continuedev/continue/blob/5522c6f44ca0ac3528b37244818fbfa39b5af470/gui/src/redux/thunks/streamNormalInput.ts#L233-L241" rel="noopener"><code>gui/src/redux/thunks/streamNormalInput.ts:233-241</code></a> emits a <code>chatInteraction</code> event carrying the full <code>prompt</code> and <code>completion</code>, and <a href="https://github.com/continuedev/continue/blob/5522c6f44ca0ac3528b37244818fbfa39b5af470/core/data/log.ts#L95-L106" rel="noopener"><code>DataLogger.logDevData()</code> in <code>core/data/log.ts:95-106</code></a> (<code>// Local logs (always on for all levels)</code>) appends it to <code>~/.continue/dev_data/0.2.0/chatInteraction.jsonl</code>. Deleting a session in the UI never touches that <code>dev_data</code> file.</li>
+      <li><strong>Goose (<code>aaif-goose/goose</code>):</strong> Sessions live in SQLite WAL mode at <code>~/.local/share/goose/sessions/sessions.db</code> (<a href="https://github.com/aaif-goose/goose/blob/60ff58bfce225d74828bf45834d1f8a4e221e67c/crates/goose/src/session/session_manager.rs#L1104" rel="noopener"><code>session_manager.rs:1104</code></a>, <a href="https://github.com/aaif-goose/goose/blob/60ff58bfce225d74828bf45834d1f8a4e221e67c/documentation/docs/guides/logs.md#L34" rel="noopener"><code>logs.md:34</code></a>). Calling <code>goose session remove</code> runs <a href="https://github.com/aaif-goose/goose/blob/60ff58bfce225d74828bf45834d1f8a4e221e67c/crates/goose/src/session/session_manager.rs#L2618-L2639" rel="noopener"><code>delete_session()</code> at <code>session_manager.rs:2618-2639</code></a>, which executes <code>DELETE FROM messages WHERE session_id = ?</code> without calling <code>VACUUM</code>. Under upstream SQLite's default <code>PRAGMA secure_delete = OFF</code>, deleted payload bytes remain in unzeroed free pages and WAL frames until overwritten or vacuumed. Goose's <a href="https://github.com/aaif-goose/goose/blob/60ff58bfce225d74828bf45834d1f8a4e221e67c/documentation/docs/guides/logs.md#L38-L39" rel="noopener">logs documentation</a> also notes that upgrading past <code>v1.10.0</code> imports legacy <code>.jsonl</code> sessions into <code>sessions.db</code> while leaving the old <code>.jsonl</code> files unmanaged on disk.</li>
+      <li><strong>Cursor:</strong> Standard IDE chats and Composer sessions are stored in <code>state.vscdb</code> (<code>cursorDiskKV</code> keys such as <code>composerData:*</code>, <code>bubbleId:*</code>, and <code>agentKv:*</code>), alongside plaintext agent runs under <code>~/.cursor/projects/&lt;encoded-path&gt;/agent-transcripts/*.jsonl</code>. Cursor has no automatic size cap or rolling expiration. Deleting a thread from the sidebar can leave orphaned <code>agentKv</code> blobs and free SQLite pages behind until you explicitly run <code>Developer: Delete Old Chats...</code> and <code>Developer: GC Agent KV Blobs</code> from the Command Palette.</li>
+      <li><strong>Cline (<code>cline/cline</code>):</strong> Cline's storage architecture doc (<a href="https://github.com/cline/cline/blob/fa6a3452b84b64cf6b04c59aebdb42f1386c540a/.clinerules/storage.md" rel="noopener"><code>.clinerules/storage.md</code></a>) notes that migrating VS Code extension data to the newer unified <code>~/.cline/data/</code> layout intentionally leaves the older VS Code <code>globalStorage/saoudrizwan.claude-dev</code> data intact on disk for downgrade safety.</li>
+    </ul>
+
+    <h3 id="finding-3">3. Even the two tools with 30-day default retention leave forever-files behind</h3>
+    <p>Seven of the 9 plaintext tools (<strong>Codex CLI, Cursor, Cline, Aider, OpenCode, Continue, and Goose</strong>) keep local chat history indefinitely by default. Codex CLI spawns a background worker (<a href="https://github.com/openai/codex/blob/c4c02a3b7aadb7e6ad5b2ad1f27c0851dc80943b/codex-rs/rollout/src/compression.rs#L26" rel="noopener"><code>codex-rs/rollout/src/compression.rs:26,51</code></a>) that compresses cold rollouts into <code>.jsonl.zst</code> archives rather than expiring them, and defaults <code>history.jsonl</code> to <code>HistoryPersistence::SaveAll</code> with <code>max_bytes: None</code> (<a href="https://github.com/openai/codex/blob/c4c02a3b7aadb7e6ad5b2ad1f27c0851dc80943b/codex-rs/config/src/types.rs#L241-L258" rel="noopener"><code>codex-rs/config/src/types.rs:241-258</code></a>).</p>
+    <p>The only two plaintext tools with automatic 30-day cleanup enabled out of the box still have gaps worth knowing:</p>
+    <ul>
+      <li><strong>Claude Code:</strong> <code>cleanupPeriodDays</code> defaults to <code>30</code> days for <code>~/.claude/projects/&lt;project&gt;/&lt;session&gt;.jsonl</code>, <code>tool-results/</code>, and <code>paste-cache/</code>. However, Anthropic's <a href="https://code.claude.com/docs/en/claude-directory" rel="noopener"><code>.claude</code> directory docs</a> explicitly list <strong><code>~/.claude/history.jsonl</code></strong> (every prompt typed across every project, with timestamps and paths) under <strong>Kept until you delete them</strong>, noting it is only pruned by <code>cleanupPeriodDays</code> when HIPAA org configuration applies (tracked in open issue <a href="https://github.com/anthropics/claude-code/issues/98575" rel="noopener"><code>anthropics/claude-code#98575</code></a>). Project auto-memory (<code>projects/&lt;project&gt;/memory/</code>) and Claude Desktop/Cowork transcripts are also excluded from the default 30-day sweep unless <code>desktopSessionCleanupPeriodDays</code> is set.</li>
+      <li><strong>Gemini CLI (<code>google-gemini/gemini-cli</code>):</strong> Defaults to 30-day retention (<code>general.sessionRetention.enabled: true</code>, <code>maxAge: "30d"</code> in <a href="https://github.com/google-gemini/gemini-cli/blob/d2d10b90a3213704c77c31b58cbb5669cfdadecd/packages/cli/src/config/settingsSchema.ts#L401-L419" rel="noopener"><code>settingsSchema.ts:401-419</code></a>, merged via <a href="https://github.com/google-gemini/gemini-cli/blob/d2d10b90a3213704c77c31b58cbb5669cfdadecd/packages/cli/src/config/settings.ts#L258" rel="noopener"><code>settings.ts:258</code></a> and documented in <a href="https://github.com/google-gemini/gemini-cli/blob/d2d10b90a3213704c77c31b58cbb5669cfdadecd/docs/cli/session-management.md#L159" rel="noopener"><code>session-management.md:159</code></a>). That sweep cleans <code>chats/session-*.jsonl</code>, <code>logs/session-*.jsonl</code>, and <code>tool-outputs/</code> (<a href="https://github.com/google-gemini/gemini-cli/blob/d2d10b90a3213704c77c31b58cbb5669cfdadecd/packages/core/src/utils/sessionOperations.ts#L59-L85" rel="noopener"><code>sessionOperations.ts:59-85</code></a>), while leaving <code>~/.gemini/tmp/&lt;project&gt;/shell_history</code> (<a href="https://github.com/google-gemini/gemini-cli/blob/d2d10b90a3213704c77c31b58cbb5669cfdadecd/packages/core/src/config/storage.ts#L480-L481" rel="noopener"><code>storage.ts:480-481</code></a>) untouched.</li>
+    </ul>
+
+    <h3 id="finding-4">4. Unix file permissions range from hardened <code>0600</code> (OpenCode) to world-readable <code>0644</code></h3>
+    <p>On multi-user Linux workstations, bastion hosts, CI runners, or shared macOS machines, default umask (<code>0022</code>) creates files with mode <code>0644</code> (readable by any local user who can traverse the directory):</p>
+    <ul>
+      <li><strong>Best Unix permission hygiene (OpenCode &amp; Goose):</strong> <strong>OpenCode</strong> runs <a href="https://github.com/anomalyco/opencode/blob/1a8580d778bd8ebadd12a66ee0c36790b87ebadb/packages/core/src/database/database.ts#L86-L99" rel="noopener"><code>restrictToOwner()</code> in <code>packages/core/src/database/database.ts:86-99</code></a> on every database open, creating the DB with <code>0o600</code> and explicitly calling <code>chmod(..., 0o600)</code> on <code>opencode.db</code>, <code>opencode.db-wal</code>, and <code>opencode.db-shm</code>. <strong>Goose</strong> enforces <code>0o700</code> on its <code>sessions/</code> directory in <a href="https://github.com/aaif-goose/goose/blob/60ff58bfce225d74828bf45834d1f8a4e221e67c/crates/goose/src/session/session_manager.rs#L1094" rel="noopener"><code>session_manager.rs:1094</code></a>, blocking other local users from traversing into <code>sessions.db</code>.</li>
+      <li><strong>Inconsistent permission splits (Codex CLI, Claude Code, Cline):</strong>
+        <ul>
+          <li><strong>Codex CLI</strong> enforces <code>0o600</code> on <code>~/.codex/history.jsonl</code> (<a href="https://github.com/openai/codex/blob/c4c02a3b7aadb7e6ad5b2ad1f27c0851dc80943b/codex-rs/message-history/src/lib.rs#L149-L155" rel="noopener"><code>lib.rs:149-155</code></a>), <strong>but omits <code>.mode(0o600)</code> when opening <code>~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl</code></strong> (<a href="https://github.com/openai/codex/blob/c4c02a3b7aadb7e6ad5b2ad1f27c0851dc80943b/codex-rs/rollout/src/recorder.rs#L1717-L1721" rel="noopener"><code>recorder.rs:1717-1721</code></a>), leaving full session transcripts world-readable (<code>0644</code>, tracked in <a href="https://github.com/openai/codex/issues/21660" rel="noopener"><code>openai/codex#21660</code></a>).</li>
+          <li><strong>Claude Code</strong> creates main session and subagent transcripts with mode <code>0600</code>, while workflow <code>journal.jsonl</code> and <code>meta.json</code> omit <code>0600</code> (tracked in <a href="https://github.com/anthropics/claude-code/issues/109279" rel="noopener"><code>anthropics/claude-code#109279</code></a>).</li>
+          <li><strong>Cline</strong> enforces <code>0o600</code> on <code>~/.cline/data/secrets.json</code> (<a href="https://github.com/cline/cline/blob/fa6a3452b84b64cf6b04c59aebdb42f1386c540a/.clinerules/storage.md#L10" rel="noopener"><code>storage.md:10</code></a>), but writes session manifests and <code>messages.jsonl</code> without a mode argument (<a href="https://github.com/cline/cline/blob/fa6a3452b84b64cf6b04c59aebdb42f1386c540a/sdk/packages/core/src/session/stores/session-manifest-store.ts#L238" rel="noopener"><code>session-manifest-store.ts:238</code></a>, <a href="https://github.com/cline/cline/blob/fa6a3452b84b64cf6b04c59aebdb42f1386c540a/sdk/packages/core/src/session/stores/atomic-file.ts#L31" rel="noopener"><code>atomic-file.ts:31</code></a>).</li>
+        </ul>
+      </li>
+      <li><strong>Default umask throughout (Gemini CLI, Continue, Aider, Cursor):</strong> <a href="https://github.com/google-gemini/gemini-cli/blob/d2d10b90a3213704c77c31b58cbb5669cfdadecd/packages/core/src/services/chatRecordingService.ts#L971" rel="noopener"><code>chatRecordingService.ts:971</code></a>, <a href="https://github.com/continuedev/continue/blob/5522c6f44ca0ac3528b37244818fbfa39b5af470/core/util/history.ts#L131" rel="noopener"><code>history.ts:131</code></a>, <a href="https://github.com/continuedev/continue/blob/5522c6f44ca0ac3528b37244818fbfa39b5af470/core/data/log.ts#L95" rel="noopener"><code>log.ts:95</code></a>, <a href="https://github.com/Aider-AI/aider/blob/5dc9490bb35f9729ef2c95d00a19ccd30c26339c/aider/io.py#L1131" rel="noopener"><code>aider/io.py:1131</code></a>, and Cursor's storage files inherit standard OS umask.</li>
+    </ul>
+
+    <h3 id="finding-5">5. Windsurf is the one tool of the 10 that encrypts local chat history</h3>
+    <p>To keep this audit fair, <strong>Windsurf</strong> deserves credit on local transcript confidentiality: Cascade conversations saved under <code>~/.codeium/windsurf/cascade/*.pb</code> (and rolled-over sessions in <code>~/.codeium/windsurf/implicit/*.pb</code>) are stored as high-entropy binary Protocol Buffer files encrypted per conversation UUID, not plaintext JSON or SQLite text. Raw <code>grep</code>, text editors, and offline secret scanners (including <code>leaktap</code>) cannot read those <code>.pb</code> transcripts. Plaintext artifacts in Windsurf remain limited to user-authored rules (<code>~/.codeium/windsurf/memories/global_rules.md</code>, <code>.windsurf/rules/</code>), MCP config (<code>~/.codeium/windsurf/mcp_config.json</code>), manually exported trajectories, and standard editor state.</p>
+
+    <h2>Full 10-Tool Comparison Matrix</h2>
+
+    <div tabindex="0" role="region" aria-labelledby="matrix-caption" class="table-wrap wide">
+      <table>
+        <caption id="matrix-caption">On-disk storage paths, retention, permissions, and verified gotchas across 10 AI coding tools (scroll horizontally on small screens)</caption>
+        <thead>
+          <tr>
+            <th scope="col">Tool</th>
+            <th scope="col">Primary On-Disk Storage Paths</th>
+            <th scope="col">Format</th>
+            <th scope="col">Redacts?</th>
+            <th scope="col">Default Retention</th>
+            <th scope="col">Unix Mode</th>
+            <th scope="col">Key Verified Gotcha</th>
+            <th scope="col"><code>leaktap v0.4.3</code> Coverage</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Claude Code</th>
+            <td><code>~/.claude/projects/&lt;proj&gt;/&lt;id&gt;.jsonl</code>, <code>~/.claude/history.jsonl</code>, <code>~/.claude/paste-cache/</code>, <code>~/.claude.json</code></td>
+            <td>Plaintext JSONL &amp; JSON</td>
+            <td class="c-bad">No</td>
+            <td>30d transcripts, <span class="c-bad">history.jsonl forever</span></td>
+            <td><span class="c-good">0600</span> transcripts (workflow <code>journal.jsonl</code> omits <code>0600</code>)</td>
+            <td>Official docs exempt <code>history.jsonl</code> from <code>cleanupPeriodDays</code> unless HIPAA config applies (<a href="https://github.com/anthropics/claude-code/issues/98575" rel="noopener">#98575</a>). Desktop/Cowork transcripts and auto-memory also exempt.</td>
+            <td>Auto-scanned &amp; scrubbed (<code>~/.claude</code>, <code>~/.claude.json</code> minus login/MCP keys)</td>
+          </tr>
+          <tr>
+            <th scope="row">Codex CLI</th>
+            <td><code>~/.codex/history.jsonl</code>, <code>~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl</code> (+ <code>.zst</code>), <code>~/.codex/{state_5,logs_2,memories_1}.sqlite</code></td>
+            <td>Plaintext JSONL, <code>.zst</code>, SQLite WAL</td>
+            <td class="c-bad">No</td>
+            <td class="c-bad">Forever (<code>SaveAll</code>, compresses cold rollouts to <code>.zst</code>)</td>
+            <td>Split: <code>history.jsonl</code> <code>0600</code>, <code>rollout-*.jsonl</code> <span class="c-bad">0644</span></td>
+            <td>Literal <code>// TODO: check `text` for sensitive patterns</code> at <a href="https://github.com/openai/codex/blob/c4c02a3b7aadb7e6ad5b2ad1f27c0851dc80943b/codex-rs/message-history/src/lib.rs#L119" rel="noopener"><code>lib.rs:119</code></a>. Rollouts world-readable (<a href="https://github.com/openai/codex/issues/21660" rel="noopener">#21660</a>).</td>
+            <td>Auto-scanned &amp; scrubbed (plain <code>.jsonl</code> &amp; SQLite, skips <code>.jsonl.zst</code>)</td>
+          </tr>
+          <tr>
+            <th scope="row">Cursor</th>
+            <td><code>&lt;AppConfig&gt;/Cursor/User/{global,workspace}Storage/state.vscdb</code>, <code>~/.cursor/projects/*/agent-transcripts/*.jsonl</code></td>
+            <td>SQLite WAL + plaintext JSONL</td>
+            <td class="c-bad">No</td>
+            <td class="c-bad">Forever (no automatic cap or TTL)</td>
+            <td class="c-bad">Default umask (0644)</td>
+            <td>Sidebar deletion can leave orphaned <code>agentKv</code> blobs and unvacuumed pages until running <code>Developer: Delete Old Chats...</code> and <code>Developer: GC Agent KV Blobs</code>.</td>
+            <td>Auto-scanned &amp; scrubbed (<code>state.vscdb</code> + <code>-wal</code> + <code>~/.cursor</code>, lock-checked)</td>
+          </tr>
+          <tr>
+            <th scope="row">Gemini CLI</th>
+            <td><code>~/.gemini/tmp/&lt;proj&gt;/chats/session-*.jsonl</code>, <code>logs/session-*.jsonl</code>, <code>tool-outputs/</code>, <code>shell_history</code></td>
+            <td>Plaintext JSONL &amp; text</td>
+            <td class="c-bad">No</td>
+            <td class="c-good">30d (<code>sessionRetention.enabled: true</code>)</td>
+            <td class="c-bad">Default umask (0644)</td>
+            <td>Strongest default chat expiry among plaintext tools (<a href="https://github.com/google-gemini/gemini-cli/blob/d2d10b90a3213704c77c31b58cbb5669cfdadecd/docs/cli/session-management.md#L159" rel="noopener"><code>session-management.md:159</code></a>), but sweep skips <code>shell_history</code> and sets no <code>0600</code> mode.</td>
+            <td>Auto-scanned &amp; scrubbed (<code>~/.gemini</code>)</td>
+          </tr>
+          <tr>
+            <th scope="row">Windsurf</th>
+            <td><code>~/.codeium/windsurf/{cascade,implicit}/*.pb</code>, plaintext <code>memories/global_rules.md</code>, <code>mcp_config.json</code>, <code>Windsurf/User/*/state.vscdb</code></td>
+            <td><span class="c-good">Encrypted binary .pb</span> (plaintext rules/configs)</td>
+            <td>N/A for <code>.pb</code>, No for rules/configs</td>
+            <td>Rolls older threads to <code>implicit/</code> (~20 active)</td>
+            <td>Default umask (<code>.pb</code> encrypted per UUID)</td>
+            <td><strong>Only tool of 10 encrypting chat logs at rest.</strong> Plaintext rules, <code>.windsurf/rules/</code>, and <code>mcp_config.json</code> remain unencrypted.</td>
+            <td>Auto-scanned for plaintext rules, MCP configs &amp; IDE state (cannot read <code>.pb</code>)</td>
+          </tr>
+          <tr>
+            <th scope="row">Cline</th>
+            <td><code>~/.cline/data/sessions/</code> (<code>messages.jsonl</code>, <code>manifest.json</code>), <code>tasks/taskHistory.json</code>, legacy VS Code <code>globalStorage/saoudrizwan.claude-dev/tasks/</code></td>
+            <td>Plaintext JSONL &amp; JSON</td>
+            <td class="c-bad">No</td>
+            <td class="c-bad">Forever</td>
+            <td>Split: <code>secrets.json</code> <code>0600</code>, sessions <span class="c-bad">0644</span></td>
+            <td>VS Code migration copies into <code>~/.cline/data/</code> while leaving old VS Code storage intact (<a href="https://github.com/cline/cline/blob/fa6a3452b84b64cf6b04c59aebdb42f1386c540a/.clinerules/storage.md" rel="noopener"><code>storage.md</code></a>). Session writes omit <code>0600</code>.</td>
+            <td>Auto-scanned for VS Code <code>saoudrizwan.claude-dev</code>, pass <code>~/.cline/data</code> explicitly for new store</td>
+          </tr>
+          <tr>
+            <th scope="row">Aider</th>
+            <td><code>&lt;git-repo-root&gt;/.aider.chat.history.md</code>, <code>&lt;git-repo-root&gt;/.aider.input.history</code></td>
+            <td>Plaintext Markdown &amp; text</td>
+            <td class="c-warn">CLI flags only</td>
+            <td class="c-bad">Forever (append-only)</td>
+            <td class="c-bad">Default umask (0644)</td>
+            <td>Written inside every git repo root and added to <code>.gitignore</code> (<a href="https://github.com/Aider-AI/aider/blob/5dc9490bb35f9729ef2c95d00a19ccd30c26339c/aider/main.py#L164" rel="noopener"><code>main.py:164</code></a>). <code>scrub_sensitive_info</code> (<a href="https://github.com/Aider-AI/aider/blob/5dc9490bb35f9729ef2c95d00a19ccd30c26339c/aider/main.py#L750" rel="noopener"><code>main.py:750</code></a>) does not scrub chat history.</td>
+            <td>Auto-scanned &amp; scrubbed in current working directory</td>
+          </tr>
+          <tr>
+            <th scope="row">OpenCode</th>
+            <td><code>~/.local/share/opencode/opencode.db</code> (+ <code>-wal</code>, <code>-shm</code>, respects <code>XDG_DATA_HOME</code>)</td>
+            <td>SQLite WAL</td>
+            <td class="c-bad">No</td>
+            <td class="c-bad">Forever</td>
+            <td class="c-good">0600 on .db, -wal, -shm</td>
+            <td>Best Unix permission hygiene among plaintext tools (<a href="https://github.com/anomalyco/opencode/blob/1a8580d778bd8ebadd12a66ee0c36790b87ebadb/packages/core/src/database/database.ts#L86-L99" rel="noopener"><code>database.ts:86-99</code></a>), still unencrypted plaintext in SQLite WAL forever.</td>
+            <td>Explicit path: <code>scan ~/.local/share/opencode</code>, pass <code>opencode.db</code> directly to <code>clean</code></td>
+          </tr>
+          <tr>
+            <th scope="row">Continue</th>
+            <td><code>~/.continue/sessions/&lt;id&gt;.json</code>, <code>~/.continue/dev_data/0.2.0/chatInteraction.jsonl</code></td>
+            <td>Plaintext JSON &amp; JSONL</td>
+            <td class="c-bad">No</td>
+            <td class="c-bad">Forever</td>
+            <td class="c-bad">Default umask (0644)</td>
+            <td>UI delete only removes <code>sessions/&lt;id&gt;.json</code> (<a href="https://github.com/continuedev/continue/blob/5522c6f44ca0ac3528b37244818fbfa39b5af470/core/util/history.ts#L60-L84" rel="noopener"><code>history.ts:60-84</code></a>), leaving full prompts forever in always-on <code>dev_data/0.2.0/chatInteraction.jsonl</code> (<a href="https://github.com/continuedev/continue/blob/5522c6f44ca0ac3528b37244818fbfa39b5af470/core/data/log.ts#L95-L106" rel="noopener"><code>log.ts:95-106</code></a>).</td>
+            <td>Auto-scanned &amp; scrubbed (<code>~/.continue</code>, including <code>sessions/</code> and <code>dev_data/</code>)</td>
+          </tr>
+          <tr>
+            <th scope="row">Goose</th>
+            <td><code>~/.local/share/goose/sessions/sessions.db</code> (+ <code>-wal</code>, Windows <code>%APPDATA%\Block\goose\data\sessions\sessions.db</code>) + legacy <code>.jsonl</code></td>
+            <td>SQLite WAL + legacy JSONL</td>
+            <td class="c-bad">No</td>
+            <td class="c-bad">Forever</td>
+            <td class="c-good">0700 on sessions/</td>
+            <td>Locks <code>sessions/</code> to <code>0700</code> (<a href="https://github.com/aaif-goose/goose/blob/60ff58bfce225d74828bf45834d1f8a4e221e67c/crates/goose/src/session/session_manager.rs#L1094" rel="noopener"><code>session_manager.rs:1094</code></a>), but <code>delete_session()</code> skips <code>VACUUM</code> (<a href="https://github.com/aaif-goose/goose/blob/60ff58bfce225d74828bf45834d1f8a4e221e67c/crates/goose/src/session/session_manager.rs#L2618-L2639" rel="noopener"><code>L2618-2639</code></a>) and leaves legacy <code>.jsonl</code> unmanaged.</td>
+            <td>Explicit path: <code>scan ~/.local/share/goose/sessions</code>, pass <code>sessions.db</code> directly to <code>clean</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted"><code>&lt;AppConfig&gt;</code> resolves to <code>~/Library/Application Support</code> on macOS, <code>~/.config</code> (or <code>$XDG_CONFIG_HOME</code>) on Linux, and <code>%APPDATA%</code> on Windows.</p>
+
+    <h2>Pinned Commits &amp; Primary Sources</h2>
+    <p>Every open-source line link in this report is pinned to the exact commit verified on December 3, 2026:</p>
+
+    <div tabindex="0" role="region" aria-labelledby="sources-caption" class="table-wrap">
+      <table>
+        <caption id="sources-caption">Pinned commits and official references verified on December 3, 2026</caption>
+        <thead>
+          <tr>
+            <th scope="col">Tool</th>
+            <th scope="col">Repository / Source</th>
+            <th scope="col" class="num">Stars</th>
+            <th scope="col">Verified Commit / Reference</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">OpenCode</th><td><a href="https://github.com/anomalyco/opencode" rel="noopener"><code>anomalyco/opencode</code></a></td><td class="num">230,720</td><td><code>1a8580d778bd8ebadd12a66ee0c36790b87ebadb</code> (<code>dev</code>)</td></tr>
+          <tr><th scope="row">Claude Code</th><td><a href="https://github.com/anthropics/claude-code" rel="noopener"><code>anthropics/claude-code</code></a></td><td class="num">157,942</td><td><a href="https://code.claude.com/docs/en/claude-directory" rel="noopener">Official <code>.claude</code> directory docs</a>, <a href="https://github.com/anthropics/claude-code/issues/98575" rel="noopener"><code>#98575</code></a>, <a href="https://github.com/anthropics/claude-code/issues/109279" rel="noopener"><code>#109279</code></a></td></tr>
+          <tr><th scope="row">Codex CLI</th><td><a href="https://github.com/openai/codex" rel="noopener"><code>openai/codex</code></a></td><td class="num">137,152</td><td><code>c4c02a3b7aadb7e6ad5b2ad1f27c0851dc80943b</code> (<code>main</code>), <a href="https://github.com/openai/codex/issues/21660" rel="noopener"><code>#21660</code></a></td></tr>
+          <tr><th scope="row">Gemini CLI</th><td><a href="https://github.com/google-gemini/gemini-cli" rel="noopener"><code>google-gemini/gemini-cli</code></a></td><td class="num">109,542</td><td><code>d2d10b90a3213704c77c31b58cbb5669cfdadecd</code> (<code>main</code>)</td></tr>
+          <tr><th scope="row">Cline</th><td><a href="https://github.com/cline/cline" rel="noopener"><code>cline/cline</code></a></td><td class="num">72,038</td><td><code>fa6a3452b84b64cf6b04c59aebdb42f1386c540a</code> (<code>main</code>)</td></tr>
+          <tr><th scope="row">Goose</th><td><a href="https://github.com/aaif-goose/goose" rel="noopener"><code>aaif-goose/goose</code></a></td><td class="num">57,263</td><td><code>60ff58bfce225d74828bf45834d1f8a4e221e67c</code> (<code>main</code>)</td></tr>
+          <tr><th scope="row">Aider</th><td><a href="https://github.com/Aider-AI/aider" rel="noopener"><code>Aider-AI/aider</code></a></td><td class="num">50,342</td><td><code>5dc9490bb35f9729ef2c95d00a19ccd30c26339c</code> (<code>main</code>)</td></tr>
+          <tr><th scope="row">Continue</th><td><a href="https://github.com/continuedev/continue" rel="noopener"><code>continuedev/continue</code></a></td><td class="num">36,610</td><td><code>5522c6f44ca0ac3528b37244818fbfa39b5af470</code> (<code>main</code>)</td></tr>
+          <tr><th scope="row">Cursor</th><td>Closed-source editor</td><td class="num">N/A</td><td>Official Cursor docs/forum (<code>state.vscdb</code> <code>cursorDiskKV</code>, <code>agent-transcripts/*.jsonl</code>, Command Palette GC commands)</td></tr>
+          <tr><th scope="row">Windsurf</th><td>Closed-source editor</td><td class="num">N/A</td><td>Codeium/Windsurf local Cascade storage (<code>~/.codeium/windsurf/cascade/*.pb</code> per-UUID encrypted protobufs, plaintext rules/MCP configs)</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Practical Hardening Checklist (Built-In Controls First)</h2>
+    <p>You can tighten local secret retention on every tool right now without installing anything extra:</p>
+    <ol>
+      <li><strong>Claude Code:</strong> Lower <code>cleanupPeriodDays</code> in <code>~/.claude/settings.json</code> (minimum <code>1</code>, setting <code>0</code> fails validation), set <code>CLAUDE_CODE_SKIP_PROMPT_HISTORY=1</code> in sensitive environments to stop writing transcripts and <code>history.jsonl</code>, and periodically prune <code>~/.claude/history.jsonl</code> manually.</li>
+      <li><strong>Codex CLI:</strong> Add <code>[history]</code> with <code>persistence = "none"</code> (or set <code>max_bytes</code>) in <code>~/.codex/config.toml</code>, and tighten rollout permissions on shared Unix machines with <code>chmod -R go-rwx ~/.codex/sessions</code>.</li>
+      <li><strong>Cursor:</strong> Run <code>Developer: Delete Old Chats...</code> and <code>Developer: GC Agent KV Blobs</code> from the Command Palette, and prune <code>~/.cursor/projects/*/agent-transcripts/</code> after sensitive debugging sessions.</li>
+      <li><strong>Gemini CLI:</strong> Shorten <code>general.sessionRetention.maxAge</code> (for example <code>"7d"</code>) in <code>~/.gemini/settings.json</code> and clear <code>~/.gemini/tmp/*/shell_history</code> separately.</li>
+      <li><strong>Continue:</strong> After deleting sensitive threads in the History UI, also clear <code>~/.continue/dev_data/0.2.0/chatInteraction.jsonl</code>.</li>
+      <li><strong>Aider:</strong> Pass <code>--chat-history-file /dev/null</code> when working near credentials, or remove <code>.aider.chat.history.md</code> and <code>.aider.input.history</code> from project directories.</li>
+      <li><strong>Goose &amp; OpenCode:</strong> After deleting a sensitive session, compact the database with <code>sqlite3 ~/.local/share/goose/sessions/sessions.db "VACUUM;"</code> (or <code>opencode.db</code>) while the tool is closed so deleted pages and <code>-wal</code> frames are cleared. On Goose, also check <code>~/.local/share/goose/sessions/</code> for unmanaged pre-v1.10 <code>.jsonl</code> files.</li>
+      <li><strong>Cline:</strong> Tighten permissions on <code>~/.cline/data/sessions</code> (<code>chmod -R go-rwx ~/.cline/data/sessions</code>) and remove legacy VS Code <code>globalStorage/saoudrizwan.claude-dev/tasks/</code> if you migrated to <code>~/.cline/data/</code>.</li>
+    </ol>
+
+    <h2>Audit and Scrub Your Own Machine</h2>
+    <p>If you do not want to dig through hundreds of JSONL logs and SQLite <code>-wal</code> files by hand, run <a href="https://github.com/vssinghh/leaktap" rel="noopener"><code>leaktap</code></a> (<code>v0.4.3</code>, single 6 to 8 MB MIT Rust CLI, zero telemetry, offline after download):</p>
+
+    <div class="code-block">
+      <pre tabindex="0"><code id="full-audit-cmds"># 1. Read-only scan across the 8 auto-discovered tools (Claude Code, Codex, Cursor,
+#    Gemini CLI, Windsurf configs/rules, VS Code Cline, Aider, Continue) + MCP configs
+npx leaktap@0.4.3
+
+# 2. Scan OpenCode, Goose, and Cline's newer ~/.cline/data directory explicitly
+npx leaktap@0.4.3 scan ~/.local/share/opencode ~/.local/share/goose/sessions ~/.cline/data
+
+# 3. Preview local log and SQLite redactions (dry run, modifies nothing), then scrub in place
+npx leaktap@0.4.3 clean
+npx leaktap@0.4.3 clean --apply
+
+# 4. Scrub explicit SQLite databases outside default auto-discovery (pass the .db file directly)
+npx leaktap@0.4.3 clean ~/.local/share/opencode/opencode.db
+npx leaktap@0.4.3 clean ~/.local/share/opencode/opencode.db --apply
+npx leaktap@0.4.3 clean ~/.local/share/goose/sessions/sessions.db --apply</code></pre>
+      <span class="copy-wrap">
+        <button type="button" class="copy-btn" command="--copy" commandfor="full-audit-cmds" aria-label="Copy leaktap scan and scrub commands">Copy</button>
+        <span class="copy-status" role="status"></span>
+      </span>
+    </div>
+
+    <figure class="demo-figure">
+      <img src="assets/demo.gif" width="880" height="495" alt="Terminal session running leaktap v0.4.3 to block an outgoing Stripe key, catch outbound MCP startup hosts, and scan local Claude, Cursor, and MCP files">
+      <figcaption>Live secret blocking, MCP startup wiretapping, and offline disk scan with <code>leaktap v0.4.3</code>.</figcaption>
+    </figure>
+
+    <p>Pass <code>--backup</code> with <code>--apply</code> only if you want <code>0600</code> <code>.leaktap.bak</code> copies before editing (off by default so raw secrets are not left behind in backup files). On macOS or Linux you can also install once with <code>brew install vssinghh/tap/leaktap</code> and run <code>leaktap</code> directly instead of <code>npx leaktap@0.4.3</code>.</p>
+
+    <div class="note-box">
+      <p><strong>Honest limitations:</strong> <code>leaktap v0.4.3</code> cannot inspect Windsurf's encrypted <code>.pb</code> Cascade files or decompress Codex CLI's cold <code>.jsonl.zst</code> archives on disk. Close open editors before running <code>clean --apply</code> on <code>state.vscdb</code>, <code>opencode.db</code>, or <code>sessions.db</code> (if a database holds an active lock, <code>leaktap</code> skips it safely rather than risking corruption). Scrubbing local disk only cleans up local exposure. Rotate any credential that was already sent to a model API or pushed to git.</p>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <p>
+      Source code, markdown report, and issue tracker: <a href="https://github.com/vssinghh/leaktap" rel="noopener">github.com/vssinghh/leaktap</a> &middot;
+      Companion report: <a href="mcp-top-20-audit.html">Top 20 MCP Server Audit</a> &middot;
+      MIT License. If you spot a storage path change or new retention setting in any of these tools, open an issue or PR with the commit link.
+    </p>
+  </footer>
+
+  <script src="audit.js" defer></script>
+</body>
+</html>
