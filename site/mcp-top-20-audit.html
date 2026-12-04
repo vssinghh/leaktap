@@ -27,87 +27,31 @@
   </header>
 
   <main id="content" class="layout">
-    <h1 tabindex="-1">Auditing the Top 20 Open-Source MCP Servers with <code>leaktap</code></h1>
+    <h1 tabindex="-1">What the top 20 open-source MCP servers do on startup</h1>
     <p class="meta">
       November 17, 2026 &middot;
-      Tool: <a href="https://github.com/vssinghh/leaktap" rel="noopener">vssinghh/leaktap</a> (<code>v0.4.3</code>, MIT Rust CLI) &middot;
-      Dataset: <a href="https://github.com/vssinghh/leaktap/blob/master/docs/mcp-top-20-audit.json" rel="noopener"><code>mcp-top-20-audit.json</code></a> &middot;
-      Repro script: <a href="https://github.com/vssinghh/leaktap/blob/master/scripts/audit_top_mcp_servers.py" rel="noopener"><code>audit_top_mcp_servers.py</code></a> &middot;
+      Vipin Singh &middot;
+      Raw data: <a href="https://github.com/vssinghh/leaktap/blob/master/docs/mcp-top-20-audit.json" rel="noopener"><code>mcp-top-20-audit.json</code></a> &middot;
+      <a href="https://github.com/vssinghh/leaktap/blob/master/scripts/audit_top_mcp_servers.py" rel="noopener">Repro script</a> &middot;
       Companion: <a href="ai-coding-tools-disk-audit.html">10-Tool Disk Audit</a>
     </p>
 
-    <p class="lead"><strong>MCP (Model Context Protocol)</strong> lets AI coding tools like Claude Code, Codex CLI, Cursor, and Antigravity CLI call local tool servers for GitHub, browsers, Figma, and databases. Most MCP servers run as local child processes on your laptop (usually started with <code>npx</code>, <code>uvx</code>, or <code>docker run</code>) with access to your local files, shell environment variables, and internet connection.</p>
+    <p class="lead">Every time you open Claude Code, Cursor, or Codex, it boots every enabled MCP server on your laptop just to ask what tools it provides, even if you never call them. Most of those servers run locally with access to your files, shell environment, and internet connection.</p>
 
-    <p>Every finding below comes from running <a href="https://github.com/vssinghh/leaktap" rel="noopener"><code>leaktap</code></a> (<code>v0.4.3</code>) in two layers across the <strong>20 most-starred standalone MCP server repositories on GitHub</strong> (11,960 to 92,074 stars, 629,809 combined stars, excluding SDKs, curated lists, and general platforms with an auxiliary MCP adapter):</p>
+    <p>To see what they actually do at startup, I scanned the source code of the 20 most popular standalone MCP servers on GitHub and booted each one inside <a href="https://github.com/vssinghh/leaktap" rel="noopener"><code>leaktap</code></a> to watch its live network calls and inspect every returned tool description.</p>
 
-    <ol>
-      <li><strong>Layer 1 (Static scan via <code>leaktap scan</code>):</strong> Scans each cloned repo offline at a pinned 40-char commit for unpinned <code>npx</code>/<code>uvx</code>/<code>docker</code> commands, API keys in JSON configs or CLI flags, pipe-to-shell installers, auto-run hooks, lifecycle scripts, and default-on telemetry code.</li>
-      <li><strong>Layer 2 (Live wiretap via <code>leaktap tap</code>):</strong> Boots each server inside <code>leaktap tap</code>, runs a standard stdio JSON-RPC <code>initialize</code> + <code>tools/list</code> handshake without calling any tool, hashes every returned tool schema (SHA-256), scans tool descriptions for hidden prompt injections, and logs every outbound <code>HTTP CONNECT</code> tunnel and OS socket opened during startup.</li>
-    </ol>
+    <section class="takeaways" aria-labelledby="mcp-short-answer">
+      <h2 id="mcp-short-answer">The short answer</h2>
+      <ul>
+        <li><strong>Five servers made outbound internet calls on startup</strong> before any tool ran, sending usage pings, checking for updates, or downloading a browser archive.</li>
+        <li><strong>Seven ship usage telemetry on by default</strong> unless you set an opt-out environment variable. Two of those did not mention telemetry in their main README.</li>
+        <li><strong>Two pass API keys as command-line flags</strong> in their setup examples (making keys visible to other local processes in <code>ps aux</code>).</li>
+        <li><strong>Good news on prompt injection:</strong> across all 470 live tools returned by the 18 servers that booted locally, none had hidden prompt-injection instructions.</li>
+      </ul>
+    </section>
 
-    <h2>Summary Results</h2>
-    <p>In Layer 2, <strong>18 of 20 servers (90%)</strong> completed a live stdio handshake inside <code>leaktap tap</code>, exposing <strong>470 live MCP tools</strong> (1 to 150 per server). All 470 live tool schemas came back clean on prompt injection.</p>
-
-    <div tabindex="0" role="region" aria-labelledby="mcp-summary-caption" class="table-wrap summary-table">
-      <table>
-        <caption id="mcp-summary-caption">Summary findings across the top 20 standalone MCP server repos on GitHub</caption>
-        <thead>
-          <tr>
-            <th scope="col">Check (<code>leaktap</code> Rule IDs)</th>
-            <th scope="col" class="num">Count</th>
-            <th scope="col" class="num">Share</th>
-            <th scope="col">Why It Matters on a Developer Machine</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <th scope="row">Non-API outbound HTTPS calls on startup (<code>http-connect</code>, <code>mcp-live-telemetry</code>)</th>
-            <td class="num c-bad">5 / 20</td>
-            <td class="num">25%</td>
-            <td>Sent telemetry, checked for updates, or downloaded a 140 to 190 MB browser archive during startup before any tool was called (excludes expected API calls like <code>github-mcp-server</code> calling <code>api.github.com</code>).</td>
-          </tr>
-          <tr>
-            <th scope="row">Default-on usage telemetry (<code>mcp-server-telemetry</code>, <code>mcp-undisclosed-telemetry</code>)</th>
-            <td class="num c-warn">7 / 20</td>
-            <td class="num">35%</td>
-            <td>Sends usage or crash events externally unless you set an opt-out env var (6 caught statically, 2 with zero mention in root <code>README.md</code>, plus a 7th, <code>oraios/serena</code>, caught live on the wire via <code>serena_usage.php</code>).</td>
-          </tr>
-          <tr>
-            <th scope="row">Poisoned live tool descriptions (<code>mcp-tool-poisoning</code>)</th>
-            <td class="num c-good">0 / 20</td>
-            <td class="num">0%</td>
-            <td>Zero hidden prompt-injection instructions or credential-stealing directives across all 470 live tools (18 of 20 servers).</td>
-          </tr>
-          <tr>
-            <th scope="row">Live API keys in CLI flags (<code>mcp-cli-arg-secret</code>)</th>
-            <td class="num c-bad">2 / 20</td>
-            <td class="num">10%</td>
-            <td>Passes live tokens via <code>--api-key</code> or <code>--figma-api-key</code> inside <code>args</code>, exposing credentials to other local processes through <code>ps aux</code> or <code>/proc/&lt;pid&gt;/cmdline</code>.</td>
-          </tr>
-          <tr>
-            <th scope="row">Plain-text secret templates in JSON configs (<code>mcp-plaintext-secret-template</code>)</th>
-            <td class="num c-warn">6 / 20</td>
-            <td class="num">30%</td>
-            <td>Setup examples show literal keys inside <code>env</code> or <code>headers</code> (7 of 20 combined with CLI flags). Note that Claude Desktop still lacks <code>${VAR}</code> interpolation.</td>
-          </tr>
-          <tr>
-            <th scope="row">Pipe-to-shell remote installers (<code>mcp-remote-code-exec</code>)</th>
-            <td class="num c-warn">2 / 20</td>
-            <td class="num">10%</td>
-            <td>Setup docs pipe a mutable <code>https://.../install.sh</code> URL straight into <code>sh</code>, <code>bash</code>, or PowerShell <code>iex</code>.</td>
-          </tr>
-          <tr>
-            <th scope="row">Unpinned packages, <code>:latest</code> tags, or branch installs (<code>mcp-unpinned-package</code>)</th>
-            <td class="num">18 / 20</td>
-            <td class="num">90%</td>
-            <td>Hygiene note: 13 unpinned <code>npx</code>/<code>uvx</code> examples and 5 mutable Docker tags or GitHub branches.</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-
-    <h2>Full Top 20 Results</h2>
-    <p>Filter the 20 audited repositories by finding category:</p>
+    <h2>Full results across all 20 servers</h2>
+    <p>Filter the table to see which servers phoned out on boot, shipped default telemetry, or put keys in CLI flags:</p>
 
     <div id="mcp-filter" class="filter-bar wide" role="group" aria-label="Filter top 20 MCP servers">
       <button type="button" class="toggle-btn" data-filter="all" aria-pressed="true">All 20</button>
@@ -126,9 +70,9 @@
             <th scope="col">Repository</th>
             <th scope="col" class="num">Stars</th>
             <th scope="col">Lang</th>
-            <th scope="col">Layer 1: Static Rules (Primary File:Line)</th>
-            <th scope="col" class="num">Live Tools</th>
-            <th scope="col">Layer 2: Live Startup Outbound Hosts</th>
+            <th scope="col">Static findings</th>
+            <th scope="col" class="num">Live tools</th>
+            <th scope="col">Live startup hosts</th>
           </tr>
         </thead>
         <tbody id="mcp-table-body">

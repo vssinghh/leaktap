@@ -191,7 +191,7 @@ code {
   background: var(--surface);
   padding: 0.1rem 0.32rem;
   border-radius: 3px;
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
 }
 
 pre {
@@ -463,6 +463,11 @@ tbody th[scope="row"] {
   font-weight: 600;
 }
 
+tbody th[scope="row"] code {
+  overflow-wrap: break-word;
+  white-space: nowrap;
+}
+
 .table-wrap.wide tbody th[scope="row"] {
   position: sticky;
   inset-inline-start: 0;
@@ -504,6 +509,52 @@ tbody th[scope="row"] {
   font-size: 0.94rem;
 }
 
+.takeaways {
+  background: var(--surface);
+  border-inline-start: 3px solid var(--ink);
+  border-radius: 0 4px 4px 0;
+  padding: 0.9rem 1.15rem 0.5rem;
+  margin: 1.15rem 0 1.65rem;
+}
+
+.takeaways h2 {
+  margin: 0 0 0.55rem;
+  padding: 0;
+  border: 0;
+  font-size: 1.02rem;
+}
+
+.takeaways ul {
+  margin-block-end: 0.35rem;
+}
+
+.checker-intro {
+  font-size: 0.92rem;
+  color: var(--muted);
+  margin: 0 0 0.8rem;
+}
+
+details.ref-block {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.7rem 0.95rem;
+  margin: 0.85rem 0;
+  background: var(--bg);
+}
+
+details.ref-block summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.95rem;
+  color: var(--ink);
+}
+
+details.ref-block[open] summary {
+  margin-block-end: 0.75rem;
+  padding-block-end: 0.5rem;
+  border-block-end: 1px solid var(--border);
+}
+
 footer.site-footer {
   max-inline-size: 760px;
   margin: 3rem auto 0;
@@ -516,6 +567,9 @@ footer.site-footer {
 @media (max-width: 640px) {
   .layout {
     grid-template-columns: 0.9rem 0 minmax(0, 1fr) 0 0.9rem;
+  }
+  .layout > .wide {
+    grid-column: 3;
   }
   .code-block pre {
     padding-inline-end: 1rem;
